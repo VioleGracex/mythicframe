@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.6.14] — 2026-12-07 *(BEI Extension v1.6.5)*
+
+### Fixed
+- **Another PC on the same Google account caused wrong downloads**: Gemini syncs chats across devices, and the watcher treated any new response in the chat as this job's result. It now only accepts responses under this job's own prompt (a user turn that is new since the job started and contains the prompt text, up to the next user turn). Reload recovery matches a longer prompt snippet (160 chars) so a similar prompt from the other PC is not mistaken for ours.
+
+---
+
 ## [1.6.13] — 2026-12-07 *(BEI Extension v1.6.4)*
 
 ### Fixed

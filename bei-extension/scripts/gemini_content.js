@@ -1715,7 +1715,7 @@
       .filter(q => !q.parentElement || !q.parentElement.closest('user-query, .user-query'));
     const responses = Array.from(document.querySelectorAll('model-response, [data-test-id*="model-response"], div.response-container'))
       .filter(r => !r.closest('user-query, .user-query, .chat-input-container'));
-    const snippet = normalizeTurnText(prompt).slice(0, 48);
+    const snippet = normalizeTurnText(prompt).slice(0, 160);
     if (queries.length === 0) {
       // Unknown layout: only trust a response if there is exactly one turn on the page.
       return responses.length === 1 ? { query: null, response: responses[0] } : null;
@@ -2006,6 +2006,35 @@
     const baselineModelResponses = Array.from(document.querySelectorAll('model-response, message-content, [data-test-id*="model-response"], [data-test-id*="response"], .model-response-text, .response-container, conversation-turn'))
       .filter(r => !r.closest('user-query, .user-query, .chat-input-container'));
     const baselineResponseCount = baselineModelResponses.length;
+
+    // Own-turn scoping: Gemini syncs chats across devices, so another PC on the same account can add
+    // turns to this chat. Only responses under THIS job's prompt (a user query that is new since the
+    // baseline and contains our prompt text, up to the next user query) may count as our result.
+    const USER_QUERY_SEL = 'user-query, .user-query, [data-test-id*="user-query"]';
+    const topQueries = () => Array.from(document.querySelectorAll(USER_QUERY_SEL))
+      .filter(q => !q.parentElement || !q.parentElement.closest('user-query, .user-query'));
+    const baselineQueries = new Set(topQueries());
+    const ownSnippet = normalizeTurnText(prompt).slice(0, 160);
+    let ownQuery = null;
+    const findOwnQuery = () => {
+      if (ownQuery && ownQuery.isConnected) return ownQuery;
+      ownQuery = null;
+      const fresh = topQueries().filter(q => !baselineQueries.has(q));
+      for (let i = fresh.length - 1; i >= 0; i--) {
+        if (ownSnippet && normalizeTurnText(fresh[i].textContent).includes(ownSnippet)) { ownQuery = fresh[i]; break; }
+      }
+      return ownQuery;
+    };
+    /** Responses that belong to this job's turn. Falls back to the old baseline slice only when the page has no user-query elements at all. */
+    const ownTurnResponses = (list) => {
+      const queries = topQueries();
+      if (queries.length === 0) return list.slice(baselineResponseCount);
+      const q = findOwnQuery();
+      if (!q) return [];
+      const next = queries.find(x => q.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_FOLLOWING) || null;
+      return list.filter(r => (q.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+        (!next || (r.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING)));
+    };
 
     // Wait until send button is enabled (not disabled, not aria-disabled)
     let sendBtn = getSendButton();
@@ -2301,7 +2330,7 @@
             .filter(r => !r.closest('user-query, .user-query, .chat-input-container'));
 
           // Inspect ONLY turns created strictly after baseline
-          const candidateTurns = allTurns.slice(baselineResponseCount);
+          const candidateTurns = ownTurnResponses(allTurns);
           for (const turn of candidateTurns.reverse()) {
             const turnImgs = protocol.getAllImagesRecursively(turn);
             for (const cImg of turnImgs) {
@@ -2373,8 +2402,9 @@
 
         // Tier 1: Check ONLY model responses created for this turn (strictly > baselineResponseCount)
 
-        const latestResponse = currentModelResponses.length > baselineResponseCount
-          ? currentModelResponses[currentModelResponses.length - 1]
+        const ownResponsesNow = ownTurnResponses(currentModelResponses);
+        const latestResponse = ownResponsesNow.length > 0
+          ? ownResponsesNow[ownResponsesNow.length - 1]
           : null;
 
         if (latestResponse) {
@@ -2436,7 +2466,7 @@
         }
 
         // Tier 2: Check all new images ONLY inside newly created model-response containers
-        const newModelResponses = currentModelResponses.slice(baselineResponseCount);
+        const newModelResponses = ownResponsesNow;
         for (const modelResp of newModelResponses) {
           if (isModelResponseGenerating(modelResp)) continue;
           const imagesInModel = protocol.getAllImagesRecursively(modelResp);
@@ -2489,7 +2519,9 @@
         const allCurrentResponses = Array.from(
           document.querySelectorAll('model-response, message-content, div.response-container, [data-test-id*="response"]')
         ).filter(r => !r.closest('user-query, .user-query, .chat-input-container'));
-        const newResponses = allCurrentResponses.filter(r => !existingResponses.has(r));
+        const newResponses = topQueries().length > 0
+          ? ownTurnResponses(allCurrentResponses)
+          : allCurrentResponses.filter(r => !existingResponses.has(r));
         const targetResponse = newResponses.length > 0 ? newResponses[newResponses.length - 1] : null;
 
         if (targetResponse) {
