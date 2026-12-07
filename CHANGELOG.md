@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.6.13] — 2026-12-07 *(BEI Extension v1.6.4)*
+
+### Fixed
+- **Tabs that stayed stuck until you switched to them**: the stall watchdog now escalates every 40s instead of stopping at keep-active: keep-active, then switch to the tab and restore the window, then reload a page that stopped responding (reload recovery resumes the job).
+- **Pro accounts skipped**: `preferredEmail` / `preferredSlot` from `mythic_project.json` are now only a tie-break, so an idle Pro account wins. An account named for a single request is still honored unless it is at its limit.
+- **"Extension not connected" right after auto-launch**: the bridge waits up to 30s (was 5s) and supports Brave/Edge (`preferredBrowser` or `BEI_BROWSER`). If the browser is already running it opens a Gemini tab to wake the extension. Concurrent jobs share one launch. When the extension never connects, the error says it is probably disabled and asks the user to enable it.
+
+### Added
+- **No-internet detection**: when a tab stops responding or the browser reports offline, the extension probes connectivity. While offline, running jobs fail with `INTERNET_UNREACHABLE` (asking the user to fix their connection), queues pause, and Settings shows an "Offline" badge. Queues resume automatically when the connection returns.
+- **Recurring-issue summary**: failures repeated 3+ times in the last 24h (same stall step, reloads, limits, offline, identical errors) are appended to failure errors and shown in `mythic_status`, so the agent can propose a fix.
+
+---
+
 ## [1.6.12] — 2026-11-23 *(BEI Extension v1.6.3)*
 
 ### Fixed

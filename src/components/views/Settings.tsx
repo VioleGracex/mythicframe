@@ -1200,6 +1200,12 @@ const Settings: React.FC<SettingsProps> = ({
                             <i className={`fa-solid ${beiStatus?.connected ? 'fa-check-circle' : 'fa-circle-exclamation'}`} />
                             {beiStatus?.connected ? 'Extension Connected' : 'Extension Offline'}
                          </div>
+                         {beiStatus?.network?.online === false && (
+                           <div className="px-3 py-1.5 rounded text-xs font-bold flex items-center gap-2 border shrink-0 bg-red-900/20 text-red-400 border-red-500/30" title={beiStatus.network.message || ''}>
+                              <i className="fa-solid fa-wifi" />
+                              Offline - check your internet
+                           </div>
+                         )}
                       </div>
 
                       {/* Connection Diagnostic Card */}

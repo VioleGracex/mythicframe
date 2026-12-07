@@ -353,6 +353,8 @@ export interface BEIStatusResponse {
   error?: string;
   connectedBrowsers?: Array<{ browser: string; browserName: string; tabsCount: number; accountsCount: number; lastSeen: number }>;
   activeBrowser?: string;
+  network?: { online: boolean; since?: number; message?: string };
+  recurringIssues?: string[];
 }
 
 export const openBEITab = async (
@@ -474,6 +476,8 @@ export const checkBEIConnection = async (): Promise<BEIStatusResponse> => {
           accounts,
           activeJobsCount: data.activeJobsCount || 0,
           projectDir: data.projectDir,
+          network: data.network,
+          recurringIssues: data.recurringIssues || [],
         };
       }
     } catch (err: any) {

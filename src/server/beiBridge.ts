@@ -2,7 +2,7 @@ import http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import path from 'path';
 import fs from 'fs';
-import { spawn } from 'child_process';
+import { spawn, execSync } from 'child_process';
 import os from 'os';
 
 export function maskEmail(email?: string): string {
@@ -155,6 +155,67 @@ export interface ConnectedBrowserInfo {
   lastSeen: number;
 }
 
+// ─── Recurring-issue summary: repeated failure patterns from the last 24h of the audit log ──────
+// Attached to failure errors and /api/bei/status so the agent can propose a real fix instead of retrying.
+const RECURRING_HINTS: Record<string, string> = {
+  stall: 'Gemini stops advancing at this step; likely a hidden/minimized tab or a UI selector that changed.',
+  stall_reload: 'Tabs had to be reloaded because the page stopped responding (renderer hung or tab frozen).',
+  keep_visible_cancelled: 'The "started debugging this browser" banner was cancelled, which turns keep-active off for 30 min. Launch the browser with --silent-debugger-extension-api or leave the banner alone.',
+  limit: 'Accounts are hitting the Gemini image limit; add accounts or spread work.',
+  offline: 'The internet connection dropped while jobs were running.',
+  expired: 'Jobs expired while waiting in a tab queue; the queue is too deep for the timeout.',
+  failed: 'The same failure repeats.',
+};
+let recurringCache: { at: number; issues: string[] } = { at: 0, issues: [] };
+
+export function summarizeRecurringIssues(minCount = 3): string[] {
+  if (Date.now() - recurringCache.at < 30000) return recurringCache.issues;
+  const counts = new Map<string, { n: number; label: string; hint: string }>();
+  const bump = (key: string, label: string, hint: string) => {
+    const c = counts.get(key) || { n: 0, label, hint };
+    c.n++;
+    counts.set(key, c);
+  };
+  try {
+    const file = fs.existsSync(LOCAL_AUDIT_LOG_FILE) ? LOCAL_AUDIT_LOG_FILE : AUDIT_LOG_FILE;
+    if (fs.existsSync(file)) {
+      const size = fs.statSync(file).size;
+      const len = Math.min(size, 3 * 1024 * 1024);
+      const fd = fs.openSync(file, 'r');
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      fs.closeSync(fd);
+      const cutoff = Date.now() - 24 * 3600 * 1000;
+      for (const line of buf.toString('utf8').split('\n')) {
+        const m = /^\[([^\]]+)\] \[([A-Z_]+)\] (.*)$/.exec(line);
+        if (!m) continue;
+        const t = Date.parse(m[1]);
+        if (!t || t < cutoff) continue;
+        const ev = m[2], rest = m[3];
+        if (ev === 'STALL_DETECTED') {
+          const step = /at step "([^"]+)"/.exec(rest)?.[1] || 'unknown';
+          bump(`stall:${step}`, `stalled at step "${step}"`, RECURRING_HINTS.stall);
+        } else if (ev === 'STALL_RELOAD') bump('stall_reload', 'stuck tab reloaded', RECURRING_HINTS.stall_reload);
+        else if (ev === 'KEEP_VISIBLE_CANCELLED') bump('kvc', 'keep-active banner cancelled', RECURRING_HINTS.keep_visible_cancelled);
+        else if (ev === 'ACCOUNT_LIMIT' || ev === 'ALL_ACCOUNTS_LIMITED') bump('limit', 'account image limit hit', RECURRING_HINTS.limit);
+        else if (ev === 'NETWORK_OFFLINE') bump('offline', 'internet unreachable', RECURRING_HINTS.offline);
+        else if (ev === 'JOB_EXPIRED') bump('expired', 'job expired in queue', RECURRING_HINTS.expired);
+        else if (ev === 'PROMPT_FAILED') {
+          const msg = rest.replace(/^(\[[^\]]*\] )+/, '').replace(/\d+/g, 'N').slice(0, 80);
+          bump(`failed:${msg}`, `failed: "${msg}"`, RECURRING_HINTS.failed);
+        }
+      }
+    }
+  } catch {}
+  const issues = Array.from(counts.values())
+    .filter(c => c.n >= minCount)
+    .sort((a, b) => b.n - a.n)
+    .slice(0, 5)
+    .map(c => `${c.label} x${c.n} in 24h - ${c.hint}`);
+  recurringCache = { at: Date.now(), issues };
+  return issues;
+}
+
 export interface BEIBridgeStatus {
   connected: boolean;
   port: number;
@@ -167,6 +228,8 @@ export interface BEIBridgeStatus {
   recentPayloads?: BEIPayloadStatus[];
   connectedBrowsers?: ConnectedBrowserInfo[];
   activeBrowser?: string;
+  network?: { online: boolean; since?: number; message?: string };
+  recurringIssues?: string[];
 }
 
 interface ExtensionClient {
@@ -296,54 +359,154 @@ export class BEIBridgeServer {
     return this.port;
   }
 
-  public async ensureBrowserRunning(): Promise<boolean> {
-    if (this.isConnected()) return true;
+  /**
+   * Reads local-only blocked emails from BEI_BLOCKED_EMAILS (env or .env.local).
+   * Comma-separated list, case-insensitive. Never committed to git.
+   */
+  public getBlockedEmails(): string[] {
+    const entries = new Set<string>();
+    const addRaw = (raw?: string) => {
+      if (!raw) return;
+      for (const part of raw.split(',')) {
+        const cleaned = part.trim().replace(/^['"]|['"]$/g, '').toLowerCase();
+        if (cleaned) entries.add(cleaned);
+      }
+    };
+    addRaw(process.env.BEI_BLOCKED_EMAILS);
+    try {
+      const envLocalPath = path.join(this.projectDir, '.env.local');
+      if (fs.existsSync(envLocalPath)) {
+        const lines = fs.readFileSync(envLocalPath, 'utf8').split(/\r?\n/);
+        for (const line of lines) {
+          const m = line.match(/^\s*BEI_BLOCKED_EMAILS\s*=\s*(.*)\s*$/);
+          if (m && m[1]) addRaw(m[1]);
+        }
+      }
+    } catch {}
+    return Array.from(entries);
+  }
+
+  public isEmailBlocked(email?: string): boolean {
+    if (!email) return false;
+    const normalized = email.trim().toLowerCase();
+    if (!normalized) return false;
+    const localPart = normalized.split('@')[0];
+    return this.getBlockedEmails().some(rule =>
+      rule.includes('@') ? normalized === rule : localPart === rule
+    );
+  }
+
+  private browserLaunchPromise: Promise<boolean> | null = null;
+  private networkStatus: { online: boolean; since?: number; message?: string } = { online: true };
+  private lastLaunchNote = '';
+
+  /** Explains why the extension is not connected, so the agent asks the user for the one step only they can do. */
+  public notConnectedMessage(): string {
+    return this.lastLaunchNote
+      ? `MythicFrame BEI extension did not connect. ${this.lastLaunchNote} If the browser is open, the extension is most likely disabled or removed: ask the user to open chrome://extensions (brave://extensions) and enable "MythicFrame BEI" (browsers do not let programs enable extensions), or load it unpacked from /bei-extension.`
+      : 'MythicFrame BEI Chrome Extension is not currently connected. Please load the unpacked extension from /bei-extension and keep a Gemini or ChatGPT tab open.';
+  }
+
+  /**
+   * Starts the browser (or, if it is already running, opens a Gemini tab in it, which wakes the extension's
+   * service worker) and waits up to 30s for the extension to connect. Concurrent callers share one launch.
+   * Browser: preferredBrowser arg, else BEI_BROWSER env ("chrome" | "brave" | "edge"), else Chrome, Brave, Edge.
+   */
+  public ensureBrowserRunning(preferredBrowser?: string): Promise<boolean> {
+    if (this.isConnected()) return Promise.resolve(true);
+    if (!this.browserLaunchPromise) {
+      this.browserLaunchPromise = this.launchBrowserAndWait(preferredBrowser).finally(() => { this.browserLaunchPromise = null; });
+    }
+    return this.browserLaunchPromise;
+  }
+
+  private async launchBrowserAndWait(preferredBrowser?: string): Promise<boolean> {
+    const url = 'https://gemini.google.com/u/0/app';
+    const flags = [
+      // Only take effect when the browser is not already running: keep background/minimized tabs
+      // rendering and hide the extension-debugger banner used by BEI keep-active mode.
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
+      '--silent-debugger-extension-api',
+    ];
+    const want = String(preferredBrowser || process.env.BEI_BROWSER || '').toLowerCase();
+    type Cand = { name: string; exe: string; paths: string[] };
+    const pf = process.env['PROGRAMFILES'] || 'C:\\Program Files';
+    const pf86 = process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)';
+    const lad = process.env['LOCALAPPDATA'] || '';
+    let cands: Cand[] = [];
     if (process.platform === 'win32') {
-      const chromePaths = [
-        path.join(process.env['PROGRAMFILES'] || 'C:\\Program Files', 'Google\\Chrome\\Application\\chrome.exe'),
-        path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google\\Chrome\\Application\\chrome.exe'),
-        path.join(process.env['LOCALAPPDATA'] || '', 'Google\\Chrome\\Application\\chrome.exe'),
+      cands = [
+        { name: 'chrome', exe: 'chrome.exe', paths: [path.join(pf, 'Google\\Chrome\\Application\\chrome.exe'), path.join(pf86, 'Google\\Chrome\\Application\\chrome.exe'), path.join(lad, 'Google\\Chrome\\Application\\chrome.exe')] },
+        { name: 'brave', exe: 'brave.exe', paths: [path.join(pf, 'BraveSoftware\\Brave-Browser\\Application\\brave.exe'), path.join(pf86, 'BraveSoftware\\Brave-Browser\\Application\\brave.exe'), path.join(lad, 'BraveSoftware\\Brave-Browser\\Application\\brave.exe')] },
+        { name: 'edge', exe: 'msedge.exe', paths: [path.join(pf86, 'Microsoft\\Edge\\Application\\msedge.exe'), path.join(pf, 'Microsoft\\Edge\\Application\\msedge.exe')] },
       ];
-      let launched = false;
-      for (const p of chromePaths) {
-        if (fs.existsSync(p)) {
-          try {
-            console.log(`[MythicFrame BEI Bridge] Auto-launching Google Chrome at: ${p}`);
-            // Only applies when Chrome is not already running: keep background/minimized tabs
-            // rendering and hide the extension-debugger banner used by BEI keep-active mode.
-            const flags = [
-              '--disable-background-timer-throttling',
-              '--disable-renderer-backgrounding',
-              '--disable-backgrounding-occluded-windows',
-              '--silent-debugger-extension-api',
-            ];
-            spawn(p, [...flags, 'https://gemini.google.com/u/0/app'], { detached: true, stdio: 'ignore' }).unref();
-            launched = true;
-            break;
-          } catch (e) {
-            console.warn('[MythicFrame BEI Bridge] Failed to launch Chrome binary:', e);
-          }
+    } else if (process.platform === 'darwin') {
+      cands = [
+        { name: 'chrome', exe: 'Google Chrome', paths: ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'] },
+        { name: 'brave', exe: 'Brave Browser', paths: ['/Applications/Brave Browser.app/Contents/MacOS/Brave Browser'] },
+        { name: 'edge', exe: 'Microsoft Edge', paths: ['/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'] },
+      ];
+    } else {
+      cands = [
+        { name: 'chrome', exe: 'google-chrome', paths: ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium'] },
+        { name: 'brave', exe: 'brave-browser', paths: ['/usr/bin/brave-browser'] },
+        { name: 'edge', exe: 'microsoft-edge', paths: ['/usr/bin/microsoft-edge'] },
+      ];
+    }
+    const pick = cands.find(c => c.name === want);
+    if (pick) cands = [pick, ...cands.filter(c => c !== pick)];
+
+    const isRunning = (exe: string): boolean => {
+      try {
+        if (process.platform === 'win32') {
+          return execSync(`tasklist /FI "IMAGENAME eq ${exe}" /NH`, { encoding: 'utf8', windowsHide: true }).toLowerCase().includes(exe.toLowerCase());
         }
-      }
-      if (!launched) {
-        try {
-          spawn('cmd.exe', ['/c', 'start', 'chrome', 'https://gemini.google.com/u/0/app'], { detached: true, stdio: 'ignore' }).unref();
-          launched = true;
-        } catch (e) {}
-      }
-      if (launched) {
-        // Wait up to 5 seconds for extension WebSocket to connect
-        const start = Date.now();
-        while (Date.now() - start < 5000) {
-          await new Promise(r => setTimeout(r, 600));
-          if (this.isConnected()) {
-            console.log('[MythicFrame BEI Bridge] Google Chrome connected via BEI extension after auto-launch.');
-            return true;
-          }
-        }
+        execSync(`pgrep -f "${exe}"`, { stdio: 'ignore' });
+        return true;
+      } catch { return false; }
+    };
+
+    let launchedName = '';
+    let wasRunning = false;
+    for (const c of cands) {
+      const p = c.paths.find(x => x && fs.existsSync(x));
+      if (!p) continue;
+      try {
+        wasRunning = isRunning(c.exe);
+        console.log(`[MythicFrame BEI Bridge] ${wasRunning ? 'Opening a Gemini tab in running' : 'Auto-launching'} ${c.name}: ${p}`);
+        spawn(p, [...flags, url], { detached: true, stdio: 'ignore' }).unref();
+        launchedName = c.name;
+        break;
+      } catch (e) {
+        console.warn(`[MythicFrame BEI Bridge] Failed to launch ${c.name}:`, e);
       }
     }
-    return this.isConnected();
+    if (!launchedName && process.platform === 'win32') {
+      try {
+        spawn('cmd.exe', ['/c', 'start', 'chrome', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+        launchedName = 'chrome (via start)';
+      } catch {}
+    }
+    if (!launchedName) {
+      this.lastLaunchNote = 'No Chrome, Brave or Edge installation was found to launch.';
+      return this.isConnected();
+    }
+
+    const start = Date.now();
+    while (Date.now() - start < 30000) {
+      await new Promise(r => setTimeout(r, 750));
+      if (this.isConnected()) {
+        console.log(`[MythicFrame BEI Bridge] ${launchedName} connected via BEI extension after ${Math.round((Date.now() - start) / 1000)}s.`);
+        this.lastLaunchNote = '';
+        return true;
+      }
+    }
+    this.lastLaunchNote = wasRunning
+      ? `${launchedName} was already running; a Gemini tab was opened but the extension did not connect within 30s.`
+      : `${launchedName} was launched with Gemini open but the extension did not connect within 30s.`;
+    return false;
   }
 
   public isConnected(): boolean {
@@ -452,6 +615,8 @@ export class BEIBridgeServer {
     return {
       connected: this.isConnected(),
       port: this.port,
+      network: this.networkStatus,
+      recurringIssues: summarizeRecurringIssues(),
       extensionVersion: this.extensionVersion,
       tabs: this.knownTabs,
       accounts: this.knownAccounts,
@@ -1069,6 +1234,21 @@ export class BEIBridgeServer {
       return;
     }
 
+    if (type === 'NETWORK_STATUS') {
+
+      this.networkStatus = data?.online === false
+
+        ? { online: false, since: data.since || Date.now(), message: data.message }
+
+        : { online: true };
+
+      writeSessionAuditLog({ event: data?.online === false ? 'NETWORK_OFFLINE_REPORTED' : 'NETWORK_ONLINE_REPORTED', details: data?.reason || '' });
+
+      return;
+
+    }
+
+
     if (type === 'GENERATION_FAILED') {
       const jobId = data?.jobId || data?.job_id;
       if (jobId) {
@@ -1090,7 +1270,15 @@ export class BEIBridgeServer {
         clearTimeout(job.timeoutTimer);
         this.pendingJobs.delete(jobId);
 
-        const errorMsg = data.error || 'Generation failed in browser tab';
+        let errorMsg = data.error || 'Generation failed in browser tab';
+
+        writeSessionAuditLog({ event: 'PROMPT_FAILED', jobId, details: String(errorMsg).slice(0, 300) });
+
+        const recurring = summarizeRecurringIssues();
+
+        if (recurring.length) errorMsg += `
+[RECURRING_ISSUES] ${recurring.join(' | ')}
+Tell the user which issue keeps happening and propose a code fix in MythicFrame so it stops blocking work.`;
         console.warn(`[MythicFrame BEI Bridge] Job ${jobId} failed:`, errorMsg);
         this.broadcastProgress({
           jobId,
@@ -1193,6 +1381,17 @@ export class BEIBridgeServer {
       const payload = await this.parseRequestBody(req);
       const { target = 'gemini', prompt, fullPrompt, aspectRatio = '16:9', accountSlot, timeoutSeconds = 120, images = [], tabMode = 'same_window_group', bringTabToFront = false, chatSessionMode = 'same_chat', tabSessionId, preferredBrowser, browser, preferredEmail, email } = payload;
 
+      const blockedEmails = this.getBlockedEmails();
+      const requestedEmail = preferredEmail || email;
+      if (requestedEmail && this.isEmailBlocked(requestedEmail)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          error: 'ACCOUNT_BLOCKED',
+          message: `Account ${maskEmail(requestedEmail)} is restricted on this machine (BEI_BLOCKED_EMAILS).`
+        }));
+        return;
+      }
+
       if (!prompt) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'MISSING_PROMPT', message: 'Prompt is required' }));
@@ -1200,14 +1399,14 @@ export class BEIBridgeServer {
       }
 
       if (!this.isConnected()) {
-        await this.ensureBrowserRunning();
+        await this.ensureBrowserRunning(preferredBrowser || browser);
       }
 
       if (!this.isConnected()) {
         res.writeHead(503, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             error: 'BEI_EXTENSION_NOT_CONNECTED',
-            message: 'MythicFrame BEI Chrome Extension is not currently connected. Please load the unpacked extension from /bei-extension and keep a Gemini or ChatGPT tab open.'
+            message: this.notConnectedMessage()
           }));
           return;
         }
@@ -1298,7 +1497,9 @@ export class BEIBridgeServer {
             fullPrompt: fullPrompt || prompt,
             aspectRatio,
             accountSlot: hasExplicitSlot ? accountSlot : undefined,
+            slotExplicit: hasExplicitSlot && payload.slotExplicit === true,
             preferredEmail: preferredEmail || email,
+            preferredEmailIsDefault: payload.preferredEmailIsDefault === true,
             timeoutSeconds: effectiveTimeout,
             images,
             tabMode,
@@ -1309,6 +1510,7 @@ export class BEIBridgeServer {
             source,
             // Pro-first routing inputs: manual Pro list, per-account tier overrides, Settings priority order
             proEmails: Array.isArray(payload.proEmails) ? payload.proEmails.slice(0, 50) : undefined,
+            blockedEmails,
             tierOverrides: payload.tierOverrides && typeof payload.tierOverrides === 'object' ? payload.tierOverrides : undefined,
             priorityOrder: Array.isArray(payload.priorityOrder) ? payload.priorityOrder.slice(0, 20) : undefined,
             backgroundMode: ['debugger', 'assist', 'off'].includes(payload.backgroundMode) ? payload.backgroundMode : undefined,
@@ -1407,7 +1609,7 @@ export class BEIBridgeServer {
 
       if (!this.isConnected()) {
         res.writeHead(503, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'BEI_EXTENSION_NOT_CONNECTED', message: 'BEI extension is not connected' }));
+        res.end(JSON.stringify({ error: 'BEI_EXTENSION_NOT_CONNECTED', message: this.notConnectedMessage() }));
         return;
       }
 
@@ -1459,7 +1661,8 @@ export class BEIBridgeServer {
           prompt,
           accountSlot,
           timeoutSeconds,
-          images: processedImages
+          images: processedImages,
+          blockedEmails: this.getBlockedEmails()
         }
       }));
 
@@ -1542,7 +1745,7 @@ export class BEIBridgeServer {
 
       if (!this.isConnected()) {
         res.writeHead(503, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'EXTENSION_NOT_CONNECTED', message: 'BEI Chrome Extension is not connected.' }));
+        res.end(JSON.stringify({ error: 'EXTENSION_NOT_CONNECTED', message: this.notConnectedMessage() }));
         return;
       }
 
@@ -1571,7 +1774,7 @@ export class BEIBridgeServer {
 
       if (!this.isConnected()) {
         res.writeHead(503, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'EXTENSION_NOT_CONNECTED', message: 'BEI Chrome Extension is not connected.' }));
+        res.end(JSON.stringify({ error: 'EXTENSION_NOT_CONNECTED', message: this.notConnectedMessage() }));
         return;
       }
 
@@ -1613,7 +1816,7 @@ export class BEIBridgeServer {
 
       if (!this.isConnected()) {
         res.writeHead(503, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'EXTENSION_NOT_CONNECTED', message: 'BEI Chrome Extension is not connected.' }));
+        res.end(JSON.stringify({ error: 'EXTENSION_NOT_CONNECTED', message: this.notConnectedMessage() }));
         return;
       }
 
@@ -1665,7 +1868,7 @@ export class BEIBridgeServer {
 
       if (!this.isConnected()) {
         res.writeHead(503, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'EXTENSION_NOT_CONNECTED', message: 'BEI Chrome Extension is not connected.' }));
+        res.end(JSON.stringify({ error: 'EXTENSION_NOT_CONNECTED', message: this.notConnectedMessage() }));
         return;
       }
 
@@ -1699,7 +1902,7 @@ export class BEIBridgeServer {
   public async handleScanAccountsRequest(req: http.IncomingMessage, res: http.ServerResponse) {
     if (!this.isConnected()) {
       res.writeHead(503, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'EXTENSION_NOT_CONNECTED', message: 'BEI Chrome Extension is not connected.' }));
+      res.end(JSON.stringify({ error: 'EXTENSION_NOT_CONNECTED', message: this.notConnectedMessage() }));
       return;
     }
 
@@ -1719,7 +1922,7 @@ export class BEIBridgeServer {
   public async handleClearAccountLimitRequest(req: http.IncomingMessage, res: http.ServerResponse) {
     if (!this.isConnected()) {
       res.writeHead(503, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'EXTENSION_NOT_CONNECTED', message: 'BEI Chrome Extension is not connected.' }));
+      res.end(JSON.stringify({ error: 'EXTENSION_NOT_CONNECTED', message: this.notConnectedMessage() }));
       return;
     }
     const payload = await this.parseRequestBody(req).catch(() => ({}));
@@ -1738,7 +1941,7 @@ export class BEIBridgeServer {
   public handleReloadExtensionRequest(req: http.IncomingMessage, res: http.ServerResponse) {
     if (!this.isConnected()) {
       res.writeHead(503, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'EXTENSION_NOT_CONNECTED', message: 'BEI Chrome Extension is not connected.' }));
+      res.end(JSON.stringify({ error: 'EXTENSION_NOT_CONNECTED', message: this.notConnectedMessage() }));
       return;
     }
 

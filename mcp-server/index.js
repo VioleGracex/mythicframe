@@ -1223,6 +1223,7 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import { spawn } from "child_process";
+import http from "http";
 var BRIDGE_PORT = Number(process.env.BEI_PORT) || 58925;
 var WEB_PORT = Number(process.env.PORT) || 3488;
 function resolveProjectRoot() {
@@ -1265,6 +1266,8 @@ async function checkMythicStatus() {
   let tabs = [];
   let accounts = [];
   let activeJobsCount = 0;
+  let network;
+  let recurringIssues = [];
   let serverRunning = false;
   try {
     const res = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/status`, {
@@ -1277,6 +1280,8 @@ async function checkMythicStatus() {
       tabs = data.tabs || [];
       accounts = data.accounts || [];
       activeJobsCount = data.activeJobsCount || 0;
+      network = data.network;
+      recurringIssues = Array.isArray(data.recurringIssues) ? data.recurringIssues : [];
     }
   } catch {
   }
@@ -1332,6 +1337,8 @@ async function checkMythicStatus() {
     statusParts.push(`Gemini API Key: Not configured (optional if using BEI)`);
   }
   return {
+    network,
+    recurringIssues,
     serverRunning: serverRunning || bridgeRunning,
     serverUrl: `http://localhost:${WEB_PORT}`,
     bridgeRunning,
@@ -1527,6 +1534,42 @@ async function getMythicSettings() {
     };
   }
 }
+function postJson(url, body, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const data = Buffer.from(JSON.stringify(body));
+    const req = http.request(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Content-Length": data.length }
+    }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString("utf8") }));
+      res.on("error", reject);
+    });
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`no reply from BEI bridge after ${Math.round(timeoutMs / 1e3)}s`)));
+    req.on("error", reject);
+    req.end(data);
+  });
+}
+async function waitForDownloadedImage(sinceMs, waitMs) {
+  const dir = path.join(os.homedir(), "Downloads");
+  const deadline = Date.now() + waitMs;
+  while (true) {
+    try {
+      if (fs.existsSync(dir)) {
+        const hits = fs.readdirSync(dir).filter((f) => /Gemini_Generated_Image/i.test(f) && /\.(jpe?g|png)$/i.test(f)).map((f) => {
+          const p = path.join(dir, f);
+          const st = fs.statSync(p);
+          return { p, m: st.mtimeMs, size: st.size };
+        }).filter((f) => f.m >= sinceMs && f.size > 200 * 1024).sort((a, b) => b.m - a.m);
+        if (hits.length) return hits[0].p;
+      }
+    } catch {
+    }
+    if (Date.now() >= deadline) return null;
+    await new Promise((r) => setTimeout(r, 5e3));
+  }
+}
 async function generateWithBEI(options) {
   const {
     prompt,
@@ -1535,13 +1578,24 @@ async function generateWithBEI(options) {
     accountSlot = 0,
     preferredEmail,
     images = [],
-    timeoutSeconds = 150,
+    timeoutSeconds = 480,
     tabMode = "same_window_group",
     bringTabToFront = false,
     quality = "ultra_original",
     dispatchMode = "single",
     chatSessionMode = "same_chat"
   } = options;
+  let projectId = options.projectId;
+  let proEmails;
+  try {
+    const cfgPath = path.join(resolveProjectRoot(), "mythic_project.json");
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+      if (!projectId) projectId = cfg?.projectName;
+      if (Array.isArray(cfg?.proEmails)) proEmails = cfg.proEmails.filter((e) => typeof e === "string");
+    }
+  } catch {
+  }
   const processedImages = [];
   for (const img of images) {
     if (img.startsWith("data:image/")) {
@@ -1559,33 +1613,51 @@ async function generateWithBEI(options) {
     aspectRatio,
     target,
     accountSlot,
+    // Only a slot the caller chose is pinned; otherwise the extension's Pro-first picker decides.
+    slotExplicit: options.accountSlot !== void 0 && !options.slotIsDefault,
     preferredEmail,
+    preferredEmailIsDefault: options.emailIsDefault === true,
     images: processedImages,
     timeoutSeconds,
     tabMode,
     bringTabToFront,
     quality,
     dispatchMode,
-    chatSessionMode
+    chatSessionMode,
+    projectId: projectId || "default",
+    source: "mcp",
+    proEmails
   };
   let result = null;
+  const dispatchedAt = Date.now();
   try {
-    const response = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/generate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({ message: response.statusText }));
-      throw new Error(errorData.message || `BEI generation failed with status ${response.status}`);
+    const response = await postJson(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/generate`, payload, (timeoutSeconds + 120) * 1e3);
+    if (response.status < 200 || response.status >= 300) {
+      let errorData = {};
+      try {
+        errorData = JSON.parse(response.body);
+      } catch {
+      }
+      throw new Error(errorData.message || errorData.error || `BEI generation failed with status ${response.status}`);
     }
-    result = await response.json();
+    result = JSON.parse(response.body);
     if (!result.success || !result.image) {
       throw new Error(result.error || "BEI bridge did not return a valid image.");
     }
   } catch (err) {
     console.warn(`[MythicFrame BEI] Generation error: ${err.message}`);
-    throw new Error(`BEI generation failed: ${err.message || err}`);
+    const recovered = quality !== "standard" ? await waitForDownloadedImage(dispatchedAt, 12e4) : null;
+    if (!recovered) {
+      throw new Error(`BEI generation failed: ${err.message || err}`);
+    }
+    console.warn(`[MythicFrame BEI] Recovered image from Downloads after error: ${recovered}`);
+    const buf = fs.readFileSync(recovered);
+    const mime = /\.png$/i.test(recovered) ? "image/png" : "image/jpeg";
+    result = { success: true, image: `data:${mime};base64,${buf.toString("base64")}`, jobId: void 0, metadata: { recoveredFrom: recovered } };
+    try {
+      fs.unlinkSync(recovered);
+    } catch {
+    }
   }
   if (!result || !result.image) {
     throw new Error("BEI generation failed to produce a valid image for this job.");
@@ -2348,6 +2420,10 @@ ${accountsList}
 Discovered Tabs:
 ${tabsList}
 
+Internet: ${status.network && status.network.online === false ? `UNREACHABLE - ask the user to fix their connection` : `OK`}${status.recurringIssues && status.recurringIssues.length ? `
+
+Recurring issues (24h) - propose a fix to the user:
+${status.recurringIssues.map((i) => `- ${i}`).join("\n")}` : ""}
 Summary: ${status.summary}`;
       return { content: [{ type: "text", text: responseText }] };
     } else if (name === "mythic_launch_server") {
@@ -2465,19 +2541,22 @@ STYLE: ${effectiveStyle.replace(/^,\s*/, "")}
 [MANDATORY ISOLATION]: Render standalone character cleanly centered on an absolute flat white background (#FFFFFF) with high contrast for alpha cutout. No shadows, no gradients, no scenery.
 `;
       }
-      const effectiveEmail = args.preferredEmail || projectConfig?.preferredEmail;
-      const effectiveSlot = args.accountSlot !== undefined ? args.accountSlot : projectConfig?.preferredSlot;
+      const projectConfig = getProjectConfig();
+      const effectiveEmail = args.preferredEmail || projectConfig.preferredEmail;
+      const effectiveSlot = args.accountSlot !== void 0 ? args.accountSlot : projectConfig.preferredSlot;
       const beiRes = await generateWithBEI({
         prompt: promptToSend,
         aspectRatio: args.aspectRatio || "1:1",
         target: args.target || "gemini",
         accountSlot: effectiveSlot,
         preferredEmail: effectiveEmail,
+        slotIsDefault: args.accountSlot === void 0,
+        emailIsDefault: !args.preferredEmail,
         images: args.images || [],
         quality: args.quality || "ultra_original",
         dispatchMode: args.dispatchMode || "single",
         chatSessionMode: args.chatSessionMode || "same_chat",
-        timeoutSeconds: args.timeoutSeconds || 150
+        timeoutSeconds: args.timeoutSeconds || 480
       });
       const formattedPath = beiRes.filePath.replace(/\\/g, "/");
       const fileName = path2.basename(beiRes.filePath);
@@ -2527,8 +2606,9 @@ STYLE: ${effectiveStyle.replace(/^,\s*/, "")}
       if (engineChoice === "prompt-only") {
         return { content: [{ type: "text", text: formatTextInstruction(promptToSend) }] };
       }
-      const effectiveEmail = args.preferredEmail || projectConfig?.preferredEmail;
-      const effectiveSlot = args.accountSlot !== undefined ? args.accountSlot : projectConfig?.preferredSlot;
+      const projectConfig = getProjectConfig();
+      const effectiveEmail = args.preferredEmail || projectConfig.preferredEmail;
+      const effectiveSlot = args.accountSlot !== void 0 ? args.accountSlot : projectConfig.preferredSlot;
       if (engineChoice === "bei") {
         const beiRes = await generateWithBEI({
           prompt: promptToSend,
@@ -2536,6 +2616,8 @@ STYLE: ${effectiveStyle.replace(/^,\s*/, "")}
           target: args.target || "gemini",
           accountSlot: effectiveSlot,
           preferredEmail: effectiveEmail,
+          slotIsDefault: args.accountSlot === void 0,
+          emailIsDefault: !args.preferredEmail,
           quality: args.quality || "ultra_original",
           dispatchMode: args.dispatchMode || "single",
           chatSessionMode: args.chatSessionMode || "same_chat",
@@ -2581,6 +2663,8 @@ Please embed this image for the user, AND provide a clickable markdown link [${f
           target: args.target || "gemini",
           accountSlot: effectiveSlot,
           preferredEmail: effectiveEmail,
+          slotIsDefault: args.accountSlot === void 0,
+          emailIsDefault: !args.preferredEmail,
           quality: args.quality || "ultra_original",
           dispatchMode: args.dispatchMode || "single",
           chatSessionMode: args.chatSessionMode || "same_chat",

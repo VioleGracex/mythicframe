@@ -695,6 +695,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         `Available Generation Engines: ${status.availableEngines.join(', ')}\n\n` +
         `Discovered Accounts:\n${accountsList}\n\n` +
         `Discovered Tabs:\n${tabsList}\n\n` +
+        `Internet: ${status.network && status.network.online === false ? `UNREACHABLE - ask the user to fix their connection` : `OK`}\n` +
+        (status.recurringIssues && status.recurringIssues.length ? `\nRecurring issues (24h) - propose a fix to the user:\n${status.recurringIssues.map(i => `- ${i}`).join('\n')}\n\n` : '') +
         `Summary: ${status.summary}`;
 
       return { content: [{ type: "text", text: responseText }] };
@@ -803,6 +805,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       if (wantTransparent && !promptToSend.includes("[MANDATORY ISOLATION]")) {
         promptToSend += `\n[MANDATORY ISOLATION]: Render standalone character cleanly centered on an absolute flat white background (#FFFFFF) with high contrast for alpha cutout. No shadows, no gradients, no scenery.\n`;
       }
+      const projectConfig = getProjectConfig();
       const effectiveEmail = args.preferredEmail || (projectConfig as any).preferredEmail;
       const effectiveSlot = args.accountSlot !== undefined ? args.accountSlot : (projectConfig as any).preferredSlot;
 
@@ -812,11 +815,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         target: args.target || 'gemini',
         accountSlot: effectiveSlot,
         preferredEmail: effectiveEmail,
+        slotIsDefault: args.accountSlot === undefined,
+        emailIsDefault: !args.preferredEmail,
         images: args.images || [],
         quality: args.quality || 'ultra_original',
         dispatchMode: args.dispatchMode || 'single',
         chatSessionMode: args.chatSessionMode || 'same_chat',
-        timeoutSeconds: args.timeoutSeconds || 150
+        timeoutSeconds: args.timeoutSeconds || 480
       });
       const formattedPath = beiRes.filePath.replace(/\\/g, '/');
       const fileName = path.basename(beiRes.filePath);
@@ -861,6 +866,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         return { content: [{ type: "text", text: formatTextInstruction(promptToSend) }] };
       }
 
+      const projectConfig = getProjectConfig();
       const effectiveEmail = args.preferredEmail || (projectConfig as any).preferredEmail;
       const effectiveSlot = args.accountSlot !== undefined ? args.accountSlot : (projectConfig as any).preferredSlot;
 
@@ -871,6 +877,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           target: args.target || 'gemini',
           accountSlot: effectiveSlot,
           preferredEmail: effectiveEmail,
+          slotIsDefault: args.accountSlot === undefined,
+          emailIsDefault: !args.preferredEmail,
           quality: args.quality || 'ultra_original',
           dispatchMode: args.dispatchMode || 'single',
           chatSessionMode: args.chatSessionMode || 'same_chat',
@@ -908,6 +916,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           target: args.target || 'gemini',
           accountSlot: effectiveSlot,
           preferredEmail: effectiveEmail,
+          slotIsDefault: args.accountSlot === undefined,
+          emailIsDefault: !args.preferredEmail,
           quality: args.quality || 'ultra_original',
           dispatchMode: args.dispatchMode || 'single',
           chatSessionMode: args.chatSessionMode || 'same_chat',

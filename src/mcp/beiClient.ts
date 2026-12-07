@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { spawn } from 'child_process';
+import http from 'http';
 
 export interface BEITabInfo {
   tabId: number;
@@ -22,6 +23,10 @@ export interface BEIAccountInfo {
 }
 
 export interface MythicEngineStatus {
+  /** Internet state reported by the extension (online:false = ask the user to fix their connection). */
+  network?: { online: boolean; since?: number; message?: string };
+  /** Failure patterns repeated in the last 24h; propose a fix to the user. */
+  recurringIssues?: string[];
   serverRunning: boolean;
   serverUrl: string;
   bridgeRunning: boolean;
@@ -41,6 +46,9 @@ export interface BEIGenerateOptions {
   target?: 'gemini' | 'chatgpt';
   accountSlot?: number;
   preferredEmail?: string;
+  /** true when preferredEmail / accountSlot came from mythic_project.json defaults: a hint, not a pin (Pro-first still wins). */
+  emailIsDefault?: boolean;
+  slotIsDefault?: boolean;
   images?: string[];
   timeoutSeconds?: number;
   tabMode?: 'current' | 'new';
@@ -133,6 +141,8 @@ export async function checkMythicStatus(): Promise<MythicEngineStatus> {
   let tabs: BEITabInfo[] = [];
   let accounts: BEIAccountInfo[] = [];
   let activeJobsCount = 0;
+  let network: { online: boolean; since?: number; message?: string } | undefined;
+  let recurringIssues: string[] = [];
   let serverRunning = false;
 
   // 1. Probe BEI Bridge port 58925
@@ -147,6 +157,8 @@ export async function checkMythicStatus(): Promise<MythicEngineStatus> {
       tabs = data.tabs || [];
       accounts = data.accounts || [];
       activeJobsCount = data.activeJobsCount || 0;
+      network = data.network;
+      recurringIssues = Array.isArray(data.recurringIssues) ? data.recurringIssues : [];
     }
   } catch {
     // Bridge offline
@@ -215,6 +227,8 @@ export async function checkMythicStatus(): Promise<MythicEngineStatus> {
   }
 
   return {
+    network,
+    recurringIssues,
     serverRunning: serverRunning || bridgeRunning,
     serverUrl: `http://localhost:${WEB_PORT}`,
     bridgeRunning,
@@ -456,6 +470,44 @@ export async function getMythicSettings(): Promise<any> {
   }
 }
 
+function postJson(url: string, body: unknown, timeoutMs: number): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const data = Buffer.from(JSON.stringify(body));
+    const req = http.request(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': data.length }
+    }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8') }));
+      res.on('error', reject);
+    });
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`no reply from BEI bridge after ${Math.round(timeoutMs / 1000)}s`)));
+    req.on('error', reject);
+    req.end(data);
+  });
+}
+
+/** Polls ~/Downloads for a full-size Gemini image saved after `sinceMs`. Returns its path or null. */
+async function waitForDownloadedImage(sinceMs: number, waitMs: number): Promise<string | null> {
+  const dir = path.join(os.homedir(), 'Downloads');
+  const deadline = Date.now() + waitMs;
+  while (true) {
+    try {
+      if (fs.existsSync(dir)) {
+        const hits = fs.readdirSync(dir)
+          .filter((f) => /Gemini_Generated_Image/i.test(f) && /\.(jpe?g|png)$/i.test(f))
+          .map((f) => { const p = path.join(dir, f); const st = fs.statSync(p); return { p, m: st.mtimeMs, size: st.size }; })
+          .filter((f) => f.m >= sinceMs && f.size > 200 * 1024)
+          .sort((a, b) => b.m - a.m);
+        if (hits.length) return hits[0].p;
+      }
+    } catch {}
+    if (Date.now() >= deadline) return null;
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+}
+
 /**
  * Dispatches an image generation request directly to the BEI extension bridge.
  */
@@ -467,7 +519,7 @@ export async function generateWithBEI(options: BEIGenerateOptions): Promise<BEIG
     accountSlot = 0,
     preferredEmail,
     images = [],
-    timeoutSeconds = 150,
+    timeoutSeconds = 480,
     tabMode = 'same_window_group',
     bringTabToFront = false,
     quality = 'ultra_original',
@@ -506,7 +558,10 @@ export async function generateWithBEI(options: BEIGenerateOptions): Promise<BEIG
     aspectRatio,
     target,
     accountSlot,
+    // Only a slot the caller chose is pinned; otherwise the extension's Pro-first picker decides.
+    slotExplicit: options.accountSlot !== undefined && !options.slotIsDefault,
     preferredEmail,
+    preferredEmailIsDefault: options.emailIsDefault === true,
     images: processedImages,
     timeoutSeconds,
     tabMode,
@@ -520,26 +575,33 @@ export async function generateWithBEI(options: BEIGenerateOptions): Promise<BEIG
   };
 
   let result: any = null;
+  const dispatchedAt = Date.now();
 
   try {
-    const response = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-
-    if (!response.ok) {
-      const errorData: any = await response.json().catch(() => ({ message: response.statusText }));
-      throw new Error(errorData.message || `BEI generation failed with status ${response.status}`);
+    // node:http instead of fetch: fetch (undici) cuts the request at 300 s with "fetch failed",
+    // while the bridge legitimately waits up to timeoutSeconds for Gemini.
+    const response = await postJson(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/generate`, payload, (timeoutSeconds + 120) * 1000);
+    if (response.status < 200 || response.status >= 300) {
+      let errorData: any = {};
+      try { errorData = JSON.parse(response.body); } catch {}
+      throw new Error(errorData.message || errorData.error || `BEI generation failed with status ${response.status}`);
     }
-
-    result = await response.json();
+    result = JSON.parse(response.body);
     if (!result.success || !result.image) {
       throw new Error(result.error || 'BEI bridge did not return a valid image.');
     }
   } catch (err: any) {
     console.warn(`[MythicFrame BEI] Generation error: ${err.message}`);
-    throw new Error(`BEI generation failed: ${err.message || err}`);
+    // Gemini often finishes after the job was reported failed: its full-size image lands in ~/Downloads.
+    const recovered = quality !== 'standard' ? await waitForDownloadedImage(dispatchedAt, 120000) : null;
+    if (!recovered) {
+      throw new Error(`BEI generation failed: ${err.message || err}`);
+    }
+    console.warn(`[MythicFrame BEI] Recovered image from Downloads after error: ${recovered}`);
+    const buf = fs.readFileSync(recovered);
+    const mime = /\.png$/i.test(recovered) ? 'image/png' : 'image/jpeg';
+    result = { success: true, image: `data:${mime};base64,${buf.toString('base64')}`, jobId: undefined, metadata: { recoveredFrom: recovered } };
+    try { fs.unlinkSync(recovered); } catch {}
   }
 
   if (!result || !result.image) {

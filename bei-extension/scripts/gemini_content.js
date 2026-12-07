@@ -2285,7 +2285,8 @@
         // Detect if stuck with no output:
         // 1. Elapsed > 180s and Gemini stopped generating without producing any response container
         // 2. OR elapsed exceeds timeoutMs (default 150s)
-        const isStalledNoOutput = (elapsed > 180000 && !isActivelyGenerating && currentModelResponses.length <= baselineResponseCount);
+        // Gemini image jobs often show no response container for several minutes, so never call it stalled before the job timeout.
+        const isStalledNoOutput = (elapsed > Math.max(180000, timeoutMs) && !isActivelyGenerating && currentModelResponses.length <= baselineResponseCount);
         const isTimedOut = elapsed > timeoutMs;
 
         if (isTimedOut || isStalledNoOutput) {

@@ -250,6 +250,64 @@ function restoreTierOverrides() {
 }
 restoreTierOverrides();
 
+// Local-only blocked accounts list (pushed from bridge BEI_BLOCKED_EMAILS)
+let blockedEmails = new Set();
+
+function persistBlockedEmails() {
+  if (chrome.storage && chrome.storage.local) {
+    try { chrome.storage.local.set({ mythicBlockedEmails: Array.from(blockedEmails) }); } catch (e) {}
+  }
+}
+
+function restoreBlockedEmails() {
+  if (chrome.storage && chrome.storage.local) {
+    try {
+      chrome.storage.local.get(['mythicBlockedEmails'], (res) => {
+        if (res && Array.isArray(res.mythicBlockedEmails)) {
+          for (const e of res.mythicBlockedEmails) {
+            const cleaned = String(e || '').trim().toLowerCase();
+            if (cleaned) blockedEmails.add(cleaned);
+          }
+        }
+      });
+    } catch (e) {}
+  }
+}
+restoreBlockedEmails();
+
+function applyBlockedEmails(list) {
+  if (!Array.isArray(list)) return;
+  const next = new Set(list.map(e => String(e || '').trim().toLowerCase()).filter(Boolean));
+  const changed = next.size !== blockedEmails.size || Array.from(next).some(e => !blockedEmails.has(e));
+  if (changed) {
+    blockedEmails = next;
+    persistBlockedEmails();
+  }
+}
+
+function isEmailBlocked(email) {
+  if (!email || blockedEmails.size === 0) return false;
+  const normalized = String(email).trim().toLowerCase();
+  if (!normalized) return false;
+  const localPart = normalized.split('@')[0];
+  for (const rule of blockedEmails) {
+    if (rule.includes('@') ? normalized === rule : localPart === rule) return true;
+  }
+  return false;
+}
+
+function isSlotBlocked(slot) {
+  const acc = knownGoogleAccounts.get(slot);
+  return !!(acc && acc.email && isEmailBlocked(acc.email));
+}
+
+function getFirstAllowedSlot(fallback = 0) {
+  const allAccounts = Array.from(knownGoogleAccounts.values()).filter(a => a && typeof a.slot === 'number' && a.email);
+  if (allAccounts.length === 0) return fallback;
+  const allowed = allAccounts.find(a => !isEmailBlocked(a.email));
+  return allowed ? allowed.slot : null;
+}
+
 /** Applies overrides sent with a job: proEmails[] and tierOverrides { email: 'pro' | 'free' | 'auto' }. */
 function applyTierOverrides(proEmails, tierOverrides) {
   let changed = false;
@@ -282,7 +340,7 @@ function applyTierOverrides(proEmails, tierOverrides) {
  * Returns { slot, reason } or null when no account is known.
  */
 function chooseGeminiAccount(hintSlot, dispatchMode) {
-  const accounts = Array.from(knownGoogleAccounts.values()).filter(a => a && typeof a.slot === 'number' && a.email);
+  const accounts = Array.from(knownGoogleAccounts.values()).filter(a => a && typeof a.slot === 'number' && a.email && !isEmailBlocked(a.email));
   if (accounts.length === 0) return null;
   const order = lastAccountPriorityOrder.length ? lastAccountPriorityOrder : [];
   const prio = (slot) => {
@@ -1838,6 +1896,7 @@ function removeQueuedJob(jobId) {
 
 /** Puts a job on exactly one worker tab's queue (opening a tab only if the account has none). */
 async function routeJobToTab(job) {
+  if (networkOffline && !(await checkNetwork("new job while offline"))) throw new Error(OFFLINE_MESSAGE);
   const tabs = await getWorkerTabs(job.target, job.accountSlot);
   let tabId;
   if (tabs.length === 0) {
@@ -2068,10 +2127,12 @@ async function endWindowAssist(tabId) {
   }
 }
 
-/** Stall watchdog: a hidden job that stops advancing gets keep-active, or window assist as fallback. */
+/** Stall watchdog. Escalates per stalled job, 40s apart: keep-active -> bring tab to front -> reload an unresponsive page
+ *  (reload recovery then resumes the job). A tab that stops answering also triggers an internet check. */
+const STALL_ESCALATE_MS = 40000;
 let stallWatchdogBusy = false;
 setInterval(async () => {
-  if (stallWatchdogBusy || backgroundMode === 'off' || activeJobs.size === 0) return;
+  if (stallWatchdogBusy || backgroundMode === 'off' || activeJobs.size === 0 || networkOffline) return;
   stallWatchdogBusy = true;
   try {
     for (const [jobId, job] of Array.from(activeJobs.entries())) {
@@ -2079,29 +2140,109 @@ setInterval(async () => {
       const since = Date.now() - (job.lastStepAt || job.startedAt || Date.now());
       const limit = job.submitted ? STALL_SUBMITTED_MS : STALL_PRE_SUBMIT_MS;
       if (since < limit) continue;
-      if (job.assistedAt && Date.now() - job.assistedAt < 60000) continue;
+      if (job.assistedAt && Date.now() - job.assistedAt < STALL_ESCALATE_MS) continue;
       const vis = await getRealVisibility(job.tabId);
-      if (vis === 'visible') continue;
-      if (vis === 'unknown') {
-        try {
-          const tab = await chrome.tabs.get(job.tabId);
-          const win = await chrome.windows.get(tab.windowId);
-          if (tab.active && win.state !== 'minimized') continue;
-        } catch (e) { continue; }
+      if (vis === 'unresponsive' || vis === 'unknown') {
+        if (!(await checkNetwork(`tab ${job.tabId} stopped responding during job ${jobId}`))) return;
       }
+      let foreground = false;
+      try {
+        const tab = await chrome.tabs.get(job.tabId);
+        const win = await chrome.windows.get(tab.windowId);
+        foreground = tab.active && win.state !== 'minimized';
+      } catch (e) { continue; }
+      // Genuinely on screen and answering: Gemini is just slow, nothing to fix.
+      if (vis === 'visible' && foreground && !keepVisibleTabs.has(job.tabId)) continue;
+      if (!activeJobs.has(jobId)) continue;
+
       job.assistedAt = Date.now();
+      const stage = job.stallStage || 0;
       const where = `${Math.round(since / 1000)}s at step "${job.lastStep || 'start'}" (page: ${vis})`;
-      if (await keepTabVisible(job.tabId)) {
-        emitAuditLog('STALL_DETECTED', `Job ${jobId} stalled ${where} while hidden; tab ${job.tabId} kept active via focus emulation`, { jobId, tabId: job.tabId });
+      if (stage === 0 && !keepVisibleTabs.has(job.tabId) && !foreground) {
+        job.stallStage = 1;
+        if (await keepTabVisible(job.tabId)) {
+          emitAuditLog('STALL_DETECTED', `Job ${jobId} stalled ${where} while hidden; tab ${job.tabId} kept active via focus emulation`, { jobId, tabId: job.tabId });
+          continue;
+        }
+      }
+      if (stage <= 1 && !foreground) {
+        job.stallStage = 2;
+        emitAuditLog('STALL_DETECTED', `Job ${jobId} stalled ${where}; switching to tab ${job.tabId} and restoring the window`, { jobId, tabId: job.tabId });
+        await assistWindow(job.tabId, jobId, 'stalled');
         continue;
       }
-      emitAuditLog('STALL_DETECTED', `Job ${jobId} stalled ${where} while hidden; bringing tab ${job.tabId} to the front`, { jobId, tabId: job.tabId });
-      await assistWindow(job.tabId, jobId, 'stalled while hidden');
+      if (stage <= 2 && vis === 'unresponsive' && !job.stallReloaded && !job.dispatching && !job.isText) {
+        job.stallStage = 3;
+        job.stallReloaded = true;
+        emitAuditLog('STALL_RELOAD', `Job ${jobId} stalled ${where} and the page stopped responding; reloading tab ${job.tabId} to resume`, { jobId, tabId: job.tabId });
+        chrome.tabs.reload(job.tabId).catch(() => {});
+        continue;
+      }
+      job.stallStage = Math.max(stage, 2);
     }
   } finally {
     stallWatchdogBusy = false;
   }
 }, 5000);
+
+// ─── NETWORK: detect "no internet" and pause instead of burning retries ──────
+const OFFLINE_MESSAGE = 'INTERNET_UNREACHABLE: Gemini/ChatGPT cannot be reached because this computer has no working internet connection. Ask the user to check their internet (Wi-Fi, cable, VPN, proxy). Queued jobs are paused and resume automatically when the connection returns.';
+let networkOffline = false;
+let networkOfflineSince = 0;
+let networkPollTimer = null;
+let networkCheckPromise = null;
+
+async function probeInternet() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  for (const url of ['https://www.gstatic.com/generate_204', 'https://www.google.com/generate_204', 'https://www.cloudflare.com/cdn-cgi/trace']) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      await fetch(url, { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal });
+      clearTimeout(t);
+      return true;
+    } catch (e) { clearTimeout(t); }
+  }
+  return false;
+}
+
+/** Probes connectivity; flips the offline state when it changes. Resolves true when online. */
+function checkNetwork(reason) {
+  if (networkCheckPromise) return networkCheckPromise;
+  networkCheckPromise = probeInternet().then((ok) => {
+    if (!ok && !networkOffline) setNetworkOffline(reason);
+    else if (ok && networkOffline) setNetworkOnline();
+    return ok;
+  }).finally(() => { networkCheckPromise = null; });
+  return networkCheckPromise;
+}
+
+function setNetworkOffline(reason) {
+  networkOffline = true;
+  networkOfflineSince = Date.now();
+  emitAuditLog('NETWORK_OFFLINE', `Internet not reachable (${reason}); pausing queues and failing running jobs`, {});
+  sendToBridge({ type: 'NETWORK_STATUS', data: { online: false, since: networkOfflineSince, reason, message: OFFLINE_MESSAGE } });
+  for (const [jobId] of Array.from(activeJobs.entries())) {
+    finishJob(jobId, 'failed', OFFLINE_MESSAGE);
+    sendToBridge({ type: 'GENERATION_FAILED', data: { jobId, error: OFFLINE_MESSAGE, networkOffline: true } });
+  }
+  if (!networkPollTimer) networkPollTimer = setInterval(() => { checkNetwork('poll'); }, 10000);
+}
+
+function setNetworkOnline() {
+  const downFor = Date.now() - networkOfflineSince;
+  networkOffline = false;
+  networkOfflineSince = 0;
+  if (networkPollTimer) { clearInterval(networkPollTimer); networkPollTimer = null; }
+  emitAuditLog('NETWORK_ONLINE', `Internet reachable again after ${formatDuration(downFor)}; resuming queues`, {});
+  sendToBridge({ type: 'NETWORK_STATUS', data: { online: true } });
+  for (const [tabId, q] of tabQueues.entries()) {
+    if (q.length > 0) setTimeout(() => processTabQueue(tabId), 500);
+  }
+}
+
+self.addEventListener('offline', () => { checkNetwork('browser reported offline'); });
+self.addEventListener('online', () => { if (networkOffline) checkNetwork('browser reported online'); });
 
 /** Jobs waiting on a limited account's tabs move to another account (or fail fast if all are limited). */
 function rerouteQueuedJobsOffSlot(target, slot) {
@@ -2131,6 +2272,7 @@ function rerouteQueuedJobsOffSlot(target, slot) {
 
 async function processTabQueue(tabId) {
   if (!tabId || isTabWorking(tabId)) return;
+  if (networkOffline) return; // paused; setNetworkOnline() restarts every queue
   const q = tabQueues.get(tabId);
   if (!q || q.length === 0) { markTabIdle(tabId); return; }
   const job = q.shift();
@@ -2341,7 +2483,16 @@ async function handleBridgeCommand(msg) {
 
   if (type === "SET_ACTIVE_TAB") {
     const { target = "gemini", accountSlot = 0, bringTabToFront = false } = data || {};
-    const parsedSlot = (typeof accountSlot === 'number') ? accountSlot : (parseInt(accountSlot, 10) || 0);
+    applyBlockedEmails(data?.blockedEmails);
+    let parsedSlot = (typeof accountSlot === 'number') ? accountSlot : (parseInt(accountSlot, 10) || 0);
+    if (isSlotBlocked(parsedSlot)) {
+      const allowedSlot = getFirstAllowedSlot(0);
+      if (allowedSlot === null) {
+        if (data?.jobId) sendToBridge({ type: "GENERATION_FAILED", data: { jobId: data.jobId, error: 'All known browser accounts are blocked by local BEI_BLOCKED_EMAILS restriction.' } });
+        return;
+      }
+      parsedSlot = allowedSlot;
+    }
     try {
       const tabId = await findOrCreateTab(target, parsedSlot, 'same_window_group', Boolean(bringTabToFront), 'same_chat');
       if (tabId) {
@@ -2372,7 +2523,16 @@ async function handleBridgeCommand(msg) {
 
   if (type === "SWITCH_AND_VERIFY_TAB") {
     const { target = "gemini", accountSlot = 0, tabId: requestedTabId, reqId, bringTabToFront = false } = data || {};
-    const parsedSlot = (typeof accountSlot === 'number') ? accountSlot : (parseInt(accountSlot, 10) || 0);
+    applyBlockedEmails(data?.blockedEmails);
+    let parsedSlot = (typeof accountSlot === 'number') ? accountSlot : (parseInt(accountSlot, 10) || 0);
+    if (isSlotBlocked(parsedSlot)) {
+      const allowedSlot = getFirstAllowedSlot(0);
+      if (allowedSlot === null) {
+        if (data?.jobId) sendToBridge({ type: "GENERATION_FAILED", data: { jobId: data.jobId, error: 'All known browser accounts are blocked by local BEI_BLOCKED_EMAILS restriction.' } });
+        return;
+      }
+      parsedSlot = allowedSlot;
+    }
     try {
       let tabId = requestedTabId;
       if (!tabId) {
@@ -2442,7 +2602,16 @@ async function handleBridgeCommand(msg) {
 
   if (type === "FETCH_LIBRARY_ASSETS") {
     const { target = "gemini", accountSlot = 0, limit = 5 } = data || {};
-    const parsedSlot = (typeof accountSlot === 'number') ? accountSlot : (parseInt(accountSlot, 10) || 0);
+    applyBlockedEmails(data?.blockedEmails);
+    let parsedSlot = (typeof accountSlot === 'number') ? accountSlot : (parseInt(accountSlot, 10) || 0);
+    if (isSlotBlocked(parsedSlot)) {
+      const allowedSlot = getFirstAllowedSlot(0);
+      if (allowedSlot === null) {
+        if (data?.jobId) sendToBridge({ type: "GENERATION_FAILED", data: { jobId: data.jobId, error: 'All known browser accounts are blocked by local BEI_BLOCKED_EMAILS restriction.' } });
+        return;
+      }
+      parsedSlot = allowedSlot;
+    }
     let tempTabId = null;
     try {
       const allTabs = await chrome.tabs.query({});
@@ -2504,7 +2673,16 @@ async function handleBridgeCommand(msg) {
   if (type === "OPEN_TAB") {
     const { target = "gemini", accountSlot = 0, tabMode = 'new_window_group' } = data || {};
     const bringTabToFront = data?.bringTabToFront !== undefined ? Boolean(data.bringTabToFront) : true;
-    const parsedSlot = (typeof accountSlot === 'number') ? accountSlot : (parseInt(accountSlot, 10) || 0);
+    applyBlockedEmails(data?.blockedEmails);
+    let parsedSlot = (typeof accountSlot === 'number') ? accountSlot : (parseInt(accountSlot, 10) || 0);
+    if (isSlotBlocked(parsedSlot)) {
+      const allowedSlot = getFirstAllowedSlot(0);
+      if (allowedSlot === null) {
+        if (data?.jobId) sendToBridge({ type: "GENERATION_FAILED", data: { jobId: data.jobId, error: 'All known browser accounts are blocked by local BEI_BLOCKED_EMAILS restriction.' } });
+        return;
+      }
+      parsedSlot = allowedSlot;
+    }
     const tabId = await findOrCreateTab(target, parsedSlot, tabMode, bringTabToFront);
     const tabs = await discoverTabs();
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -2524,17 +2702,25 @@ async function handleBridgeCommand(msg) {
     let parsedSlot = (typeof data.accountSlot === 'number') ? data.accountSlot : undefined;
 
     applyTierOverrides(data.proEmails, data.tierOverrides);
+    applyBlockedEmails(data?.blockedEmails);
     if (data.backgroundMode) setBackgroundMode(data.backgroundMode);
     if (Array.isArray(data.priorityOrder)) {
       lastAccountPriorityOrder = data.priorityOrder.map(n => parseInt(n, 10)).filter(n => !isNaN(n));
     }
 
     // Account selection:
-    //   1. An explicitly named account (preferredEmail) is always honored.
+    //   1. An account named for this request (preferredEmail / slotExplicit) is honored unless limited.
+    //      A project-default account is only a hint.
     //   2. Gemini: Pro accounts first (idle, then busy/queued), then unknown/Free in Settings priority order.
     //      The slot sent by the caller is only a tie-break hint.
     let routeReason = '';
     const targetEmail = (preferredEmail || email || '').trim().toLowerCase();
+    if (targetEmail && isEmailBlocked(targetEmail)) {
+      const msg = `Account ${maskEmail(targetEmail)} is blocked by local BEI_BLOCKED_EMAILS restriction.`;
+      emitAuditLog('ACCOUNT_BLOCKED', `Job ${jobId}: ${msg}`, { jobId, target, email: maskEmail(targetEmail) });
+      sendToBridge({ type: "GENERATION_FAILED", data: { jobId, error: msg } });
+      return;
+    }
     let pinnedByEmail = false;
     if (targetEmail) {
       for (const [s, acc] of knownGoogleAccounts.entries()) {
@@ -2544,6 +2730,16 @@ async function handleBridgeCommand(msg) {
           routeReason = `requested account ${maskEmail(acc.email)}`;
           break;
         }
+      }
+    }
+    // A project-default account (mythic_project.json preferredEmail) is only a tie-break hint: Pro-first decides.
+    if (pinnedByEmail && data.preferredEmailIsDefault === true && target === 'gemini') pinnedByEmail = false;
+    // A slot the caller chose on purpose (slotExplicit) is honoured like a named account.
+    if (!pinnedByEmail && data.slotExplicit === true && typeof parsedSlot === 'number' && !isSlotBlocked(parsedSlot)) {
+      const acc = knownGoogleAccounts.get(parsedSlot);
+      if (acc && acc.email && !isEmailBlocked(acc.email)) {
+        pinnedByEmail = true;
+        routeReason = `requested slot ${parsedSlot} (${maskEmail(acc.email)})`;
       }
     }
     if (pinnedByEmail && target === 'gemini' && isSlotExhausted('gemini', parsedSlot)) {
@@ -2566,7 +2762,16 @@ async function handleBridgeCommand(msg) {
         return;
       }
     }
-    if (parsedSlot === undefined) parsedSlot = 0;
+    if (parsedSlot === undefined || isSlotBlocked(parsedSlot)) {
+      const allowedSlot = getFirstAllowedSlot(0);
+      if (allowedSlot === null) {
+        const msg = 'All known browser accounts are blocked by local BEI_BLOCKED_EMAILS restriction.';
+        emitAuditLog('ALL_ACCOUNTS_BLOCKED', `Job ${jobId}: ${msg}`, { jobId, target });
+        sendToBridge({ type: "GENERATION_FAILED", data: { jobId, error: msg } });
+        return;
+      }
+      parsedSlot = allowedSlot;
+    }
     if (target === 'gemini') {
       const chosen = knownGoogleAccounts.get(parsedSlot);
       emitAuditLog('ACCOUNT_SELECTED', `Job ${jobId} -> slot ${parsedSlot} (${getAccountTier(chosen)}): ${routeReason || 'default slot'}`, {
@@ -2580,7 +2785,7 @@ async function handleBridgeCommand(msg) {
       console.log(`[MythicFrame BEI Worker] Multi-Account Mode: Slot ${target}:${parsedSlot} is busy. Finding idle account slot...`);
       const knownSlots = Array.from(knownGoogleAccounts.keys());
       const candidateSlots = knownSlots.length > 0 ? knownSlots : [0, 1, 2, 3];
-      const idleSlot = candidateSlots.find(s => !isSlotBusy(target, s) && !isSlotExhausted(target, s));
+      const idleSlot = candidateSlots.find(s => !isSlotBlocked(s) && !isSlotBusy(target, s) && !isSlotExhausted(target, s));
       if (idleSlot !== undefined) {
         console.log(`[MythicFrame BEI Worker] Multi-Account Mode: Auto-routed job ${jobId} to idle slot ${idleSlot} for parallel execution!`);
         emitAuditLog('BATCH_SLOT_ASSIGNED', `Auto-routed batch job ${jobId} to idle slot ${idleSlot}`, {
@@ -2614,7 +2819,16 @@ async function handleBridgeCommand(msg) {
 
   if (type === "EXECUTE_TEXT_PROMPT") {
     const { jobId, target = "gemini", prompt, accountSlot = 0, timeoutSeconds = 60, tabMode = 'new_window_group', bringTabToFront = false, images = [] } = data;
-    const parsedSlot = (typeof accountSlot === 'number') ? accountSlot : (parseInt(accountSlot, 10) || 0);
+    applyBlockedEmails(data?.blockedEmails);
+    let parsedSlot = (typeof accountSlot === 'number') ? accountSlot : (parseInt(accountSlot, 10) || 0);
+    if (isSlotBlocked(parsedSlot)) {
+      const allowedSlot = getFirstAllowedSlot(0);
+      if (allowedSlot === null) {
+        if (data?.jobId) sendToBridge({ type: "GENERATION_FAILED", data: { jobId: data.jobId, error: 'All known browser accounts are blocked by local BEI_BLOCKED_EMAILS restriction.' } });
+        return;
+      }
+      parsedSlot = allowedSlot;
+    }
 
     let tabId = null;
     try {
@@ -2648,7 +2862,16 @@ async function handleBridgeCommand(msg) {
 
   if (type === "RESET_SESSION") {
     const { target = "gemini", accountSlot = 0 } = data || {};
-    const parsedSlot = (typeof accountSlot === 'number') ? accountSlot : (parseInt(accountSlot, 10) || 0);
+    applyBlockedEmails(data?.blockedEmails);
+    let parsedSlot = (typeof accountSlot === 'number') ? accountSlot : (parseInt(accountSlot, 10) || 0);
+    if (isSlotBlocked(parsedSlot)) {
+      const allowedSlot = getFirstAllowedSlot(0);
+      if (allowedSlot === null) {
+        if (data?.jobId) sendToBridge({ type: "GENERATION_FAILED", data: { jobId: data.jobId, error: 'All known browser accounts are blocked by local BEI_BLOCKED_EMAILS restriction.' } });
+        return;
+      }
+      parsedSlot = allowedSlot;
+    }
     const tabs = await discoverTabs();
     const matched = tabs.find(t => t.target === target && t.accountSlot === parsedSlot);
     if (matched) {
