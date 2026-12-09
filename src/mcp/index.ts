@@ -47,7 +47,8 @@ import {
   switchAndVerifyBEITab,
   fetchBEILibraryAssets,
   saveLibraryAssetToFile,
-  queryBEIText
+  queryBEIText,
+  resolveCallerProject
 } from "./beiClient.js";
 
 // Helper to format output instructions for image generation
@@ -130,15 +131,21 @@ function getProjectConfig(): {
   activeArtStyle?: { id?: string; name?: string; promptSnippet?: string };
   customStyles?: any[];
 } {
-  const projectRoot = process.env.MYTHICFRAME_ROOT || 
+  // The caller's own project file wins (same file mythic_apply_art_style writes to).
+  const caller = resolveCallerProject();
+  if (caller.config) return caller.config;
+
+  // No project file in the caller's folder: keep MythicFrame's own settings (styles,
+  // autoExecute...) but never borrow its project name.
+  const projectRoot = process.env.MYTHICFRAME_ROOT ||
     (fs.existsSync(path.join(process.cwd(), 'package.json')) ? process.cwd() : path.resolve(path.dirname(process.argv[1] || process.cwd()), '..'));
   const projectFile = path.join(projectRoot, "mythic_project.json");
   if (fs.existsSync(projectFile)) {
     try {
-      return JSON.parse(fs.readFileSync(projectFile, "utf8"));
+      return { ...JSON.parse(fs.readFileSync(projectFile, "utf8")), projectName: caller.projectName };
     } catch (e) {}
   }
-  return { projectName: "Kingdoms Divided", gameContext: defaultGameContext };
+  return { projectName: caller.projectName, gameContext: defaultGameContext };
 }
 
 function getActiveGameContext(): GameContext {

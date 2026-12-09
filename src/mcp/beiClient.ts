@@ -133,6 +133,29 @@ function resolveProjectRoot(): string {
 const PROJECT_ROOT = resolveProjectRoot();
 
 /**
+ * The project the *calling* session works in (its cwd), not the MythicFrame install.
+ * MYTHICFRAME_ROOT only says where MythicFrame lives; using its mythic_project.json
+ * made every session report "Kingdoms Divided". Walks up from cwd for a
+ * mythic_project.json; without one, the project is named after the cwd folder.
+ */
+export function resolveCallerProject(): { projectName: string; configFile?: string; config?: any } {
+  let dir = process.cwd();
+  for (let i = 0; i < 5; i++) {
+    const file = path.join(dir, 'mythic_project.json');
+    if (fs.existsSync(file)) {
+      try {
+        const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return { projectName: config?.projectName || path.basename(dir), configFile: file, config };
+      } catch {}
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return { projectName: path.basename(process.cwd()) || 'Untitled Project' };
+}
+
+/**
  * Checks the status of MythicFrame web server and BEI extension bridge.
  */
 export async function checkMythicStatus(): Promise<MythicEngineStatus> {
@@ -531,9 +554,9 @@ export async function generateWithBEI(options: BEIGenerateOptions): Promise<BEIG
   let proEmails: string[] | undefined;
   try {
     const cfgPath = path.join(resolveProjectRoot(), 'mythic_project.json');
+    if (!projectId) projectId = resolveCallerProject().projectName;
     if (fs.existsSync(cfgPath)) {
       const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      if (!projectId) projectId = cfg?.projectName;
       // Manual Pro override: "proEmails": ["you@gmail.com"] — these accounts are always treated as Pro.
       if (Array.isArray(cfg?.proEmails)) proEmails = cfg.proEmails.filter((e: any) => typeof e === 'string');
     }

@@ -295,7 +295,13 @@ export const buildIllustrationPrompt = (basePrompt, gameContext, styleSnippet, b
                 break;
         }
     }
-    fullPrompt += `[STRICT NEGATIVE CONSTRAINT]: NO TEXT. NO labels. NO watermarks. NO signatures. NO UI elements. NO speech bubbles. The image MUST be pure artwork.\n`;
+    // In-game screenshots asked for with a HUD/UI keep their UI (user rule, 9 Dec)
+    if (/\b(hud|ui|user interface|in-game screenshot|game screenshot|gameplay screenshot)\b/i.test(basePrompt || '')) {
+      fullPrompt += `[GAME SCREENSHOT RULE]: This is a real in-game screenshot. You MUST draw the game HUD / UI overlay exactly as described in the SUBJECT, with its text and icons. NO watermarks. NO signatures.
+`;
+    } else {
+      fullPrompt += `[STRICT NEGATIVE CONSTRAINT]: NO TEXT. NO labels. NO watermarks. NO signatures. NO UI elements. NO speech bubbles. The image MUST be pure artwork.\n`;
+    }
     if (referenceAssets.length > 0) {
         if (characterLikely) {
             fullPrompt += `[STRICT CONSTRAINT]: Maintain exact character features, skin color, and ALL accessories from references (wings, tails, horns, weapons, quivers, capes). If the character in the reference has a closed helmet, mask, or obscured face, you MUST maintain that obscured face. Do NOT force eyes or an open helmet if the reference shows a closed one.\n`;

@@ -2487,8 +2487,10 @@
         }
 
         // Tier 2.5: Global High-Fidelity Sweep: Catch ANY new generated image or URL on document.body ONLY after generation is complete and a new response container exists
-        if (!isActivelyGenerating && currentModelResponses.length > baselineResponseCount) {
-          const allNewImages = protocol.getAllImagesRecursively(document.body);
+        // Fix 9 Dec: sweep only this turn's own responses, never the whole page: older chat images re-render with
+        // new blob URLs and were being returned as "new" (an earlier game's picture came back for a new prompt).
+        if (!isActivelyGenerating && currentModelResponses.length > baselineResponseCount && ownResponsesNow.length > 0) {
+          const allNewImages = ownResponsesNow.flatMap(r => protocol.getAllImagesRecursively(r));
           for (const img of allNewImages) {
             if (isUserAttachedImage(img)) continue;
             const src = img.currentSrc || img.src;
@@ -2505,7 +2507,7 @@
             }
           }
 
-          const allNewUrls = protocol.extractImageUrlsFromNode(document.body);
+          const allNewUrls = ownResponsesNow.flatMap(r => protocol.extractImageUrlsFromNode(r));
           for (const u of allNewUrls) {
             if (!existingUrls.has(u)) {
               console.log(`[MythicFrame BEI] Caught newly generated image URL via global sweep (${u.substring(0, 60)}...)!`);
@@ -2603,7 +2605,22 @@
             if (elapsed > 12000 && !isGeminiActivelyGenerating()) {
               const hasProgress = targetResponse.querySelector('.loading, .shimmer, mat-progress-bar, mat-progress-spinner, [role="progressbar"]');
               if (!hasProgress) {
-                const hasImg = protocol.getAllImagesRecursively(targetResponse).some(img => protocol.isGeneratedImage(img) && !isUserAttachedImage(img));
+                const respImgs = protocol.getAllImagesRecursively(targetResponse).filter(img => !isUserAttachedImage(img));
+                const hasImg = respImgs.some(img => protocol.isGeneratedImage(img));
+                // Fix 9 Dec: Gemini shows "Create a reusable style from this image" / Edit chips under a FINISHED image.
+                // If the reply holds a big picture that isGeneratedImage() missed, deliver it instead of failing on the chip text.
+                const bigImgs = respImgs
+                  .filter(img => { const s = img.currentSrc || img.src; return s && !existingImages.has(s) && Math.max(img.naturalWidth || 0, img.naturalHeight || 0) >= 256; })
+                  .sort((a, b) => (b.naturalWidth * b.naturalHeight) - (a.naturalWidth * a.naturalHeight));
+                if (!hasImg && bigImgs.length > 0) {
+                  console.log('[MythicFrame BEI] Image reply had only chip text; delivering its largest image.');
+                  await deliverImage(bigImgs[0], bigImgs[0].naturalWidth || 1024, bigImgs[0].naturalHeight || 1024);
+                  return;
+                }
+                const imageChipText = /reusable style|from this image|edit image|download (full|image)|^\s*(here is|here's|here are)\b|\b(sheet|image|illustration|render|picture|artwork|screenshot)\b/i.test(respText); // 9 Dec: an announced image may load after its caption
+                if (!hasImg && imageChipText && elapsed < 120000) {
+                  return; // the image is still loading under its chips: keep polling
+                }
                 if (!hasImg) {
                   activeRunningJobId = null;
                   activeCancelHandler = null;

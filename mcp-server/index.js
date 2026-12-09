@@ -860,8 +860,13 @@ var buildIllustrationPrompt = (basePrompt, gameContext, styleSnippet, bgConfig, 
   if (effectiveFraming && characterLikely) {
     fullPrompt += getShotDistanceFramingDirective(effectiveFraming);
   }
-  fullPrompt += `[STRICT NEGATIVE CONSTRAINT]: NO TEXT. NO labels. NO watermarks. NO signatures. NO UI elements. NO speech bubbles. The image MUST be pure artwork.
+  if (/\b(hud|ui|user interface|in-game screenshot|game screenshot|gameplay screenshot)\b/i.test(basePrompt || "")) {
+    fullPrompt += `[GAME SCREENSHOT RULE]: This is a real in-game screenshot. You MUST draw the game HUD / UI overlay exactly as described in the SUBJECT, with its text and icons. NO watermarks. NO signatures.
 `;
+  } else {
+    fullPrompt += `[STRICT NEGATIVE CONSTRAINT]: NO TEXT. NO labels. NO watermarks. NO signatures. NO UI elements. NO speech bubbles. The image MUST be pure artwork.
+`;
+  }
   if (referenceAssets.length > 0) {
     if (characterLikely) {
       fullPrompt += `[STRICT CONSTRAINT]: Maintain exact character features, skin color, and ALL accessories from references (wings, tails, horns, weapons, quivers, capes). If the character in the reference has a closed helmet, mask, or obscured face, you MUST maintain that obscured face. Do NOT force eyes or an open helmet if the reference shows a closed one. Do NOT copy the framing, camera distance, or crop of the reference image; the reference is ONLY for character design, face, costume, and art style. Staging, camera distance, and pose must follow the prompt.
@@ -1260,6 +1265,23 @@ function resolveProjectRoot() {
   return process.cwd();
 }
 var PROJECT_ROOT = resolveProjectRoot();
+function resolveCallerProject() {
+  let dir = process.cwd();
+  for (let i = 0; i < 5; i++) {
+    const file = path.join(dir, "mythic_project.json");
+    if (fs.existsSync(file)) {
+      try {
+        const config = JSON.parse(fs.readFileSync(file, "utf8"));
+        return { projectName: config?.projectName || path.basename(dir), configFile: file, config };
+      } catch {
+      }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return { projectName: path.basename(process.cwd()) || "Untitled Project" };
+}
 async function checkMythicStatus() {
   let bridgeRunning = false;
   let beiConnected = false;
@@ -1589,9 +1611,9 @@ async function generateWithBEI(options) {
   let proEmails;
   try {
     const cfgPath = path.join(resolveProjectRoot(), "mythic_project.json");
+    if (!projectId) projectId = resolveCallerProject().projectName;
     if (fs.existsSync(cfgPath)) {
       const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-      if (!projectId) projectId = cfg?.projectName;
       if (Array.isArray(cfg?.proEmails)) proEmails = cfg.proEmails.filter((e) => typeof e === "string");
     }
   } catch {
@@ -1844,15 +1866,17 @@ ${promptStr}
 var defaultGameContext = { setting: "High Fantasy", tone: "Epic" };
 var defaultBgConfig = { mode: "atmospheric" };
 function getProjectConfig() {
+  const caller = resolveCallerProject();
+  if (caller.config) return caller.config;
   const projectRoot = process.env.MYTHICFRAME_ROOT || (fs2.existsSync(path2.join(process.cwd(), "package.json")) ? process.cwd() : path2.resolve(path2.dirname(process.argv[1] || process.cwd()), ".."));
   const projectFile = path2.join(projectRoot, "mythic_project.json");
   if (fs2.existsSync(projectFile)) {
     try {
-      return JSON.parse(fs2.readFileSync(projectFile, "utf8"));
+      return { ...JSON.parse(fs2.readFileSync(projectFile, "utf8")), projectName: caller.projectName };
     } catch (e) {
     }
   }
-  return { projectName: "Kingdoms Divided", gameContext: defaultGameContext };
+  return { projectName: caller.projectName, gameContext: defaultGameContext };
 }
 function getActiveGameContext() {
   const cfg = getProjectConfig();
@@ -2420,11 +2444,12 @@ ${accountsList}
 Discovered Tabs:
 ${tabsList}
 
-Internet: ${status.network && status.network.online === false ? `UNREACHABLE - ask the user to fix their connection` : `OK`}${status.recurringIssues && status.recurringIssues.length ? `
-
+Internet: ${status.network && status.network.online === false ? `UNREACHABLE - ask the user to fix their connection` : `OK`}
+` + (status.recurringIssues && status.recurringIssues.length ? `
 Recurring issues (24h) - propose a fix to the user:
-${status.recurringIssues.map((i) => `- ${i}`).join("\n")}` : ""}
-Summary: ${status.summary}`;
+${status.recurringIssues.map((i) => `- ${i}`).join("\n")}
+
+` : "") + `Summary: ${status.summary}`;
       return { content: [{ type: "text", text: responseText }] };
     } else if (name === "mythic_launch_server") {
       const res = await launchMythicServer();

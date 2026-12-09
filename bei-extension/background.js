@@ -50,6 +50,12 @@ const removeWhenComplete = new Set();      // download ids to delete from disk o
 // stays skipped across service-worker restarts. Default 3h for a real limit reply; re-hitting the
 // limit within 10 min of a cooldown ending doubles it (max 12h). Transient "try again later" = 10 min.
 const accountLimits = new Map(); // key -> { until, durationMs, kind, text, slot, email, at }
+// Non-limit failures per account (stuck, lost after reload, text-only). A success clears them.
+// An account that keeps failing is skipped, even when a caller names it, so retries stop landing on it.
+const slotFailures = new Map(); // limitKey -> number[] (timestamps)
+const UNHEALTHY_WINDOW_MS = 30 * 60 * 1000;
+const UNHEALTHY_THRESHOLD = 2;
+const UNHEALTHY_FAILURE_RE = /Generation stuck with no output|Prompt not found in the chat after tab reload|completed response with text instead of an image|timed out/i;
 const LIMIT_DEFAULT_MS = 3 * 3600000;
 const LIMIT_TRANSIENT_MS = 10 * 60000;
 const LIMIT_MAX_MS = 12 * 3600000;
@@ -145,6 +151,39 @@ function getSlotLimitUntil(target, slot) {
 
 function isSlotExhausted(target, slot) {
   return getSlotLimitUntil(target, slot) > 0;
+}
+
+function recentSlotFailures(target, slot) {
+  const key = limitKey(target, slot);
+  const recent = (slotFailures.get(key) || []).filter(t => Date.now() - t < UNHEALTHY_WINDOW_MS);
+  slotFailures.set(key, recent);
+  return recent.length;
+}
+
+/** Records a stuck / lost / text-only failure; returns the recent count for this account. */
+function recordSlotFailure(target, slot) {
+  const key = limitKey(target, slot);
+  slotFailures.set(key, [...(slotFailures.get(key) || []), Date.now()]);
+  return recentSlotFailures(target, slot);
+}
+
+function clearSlotFailures(target, slot) {
+  slotFailures.delete(limitKey(target, slot));
+}
+
+function isSlotUnhealthy(target, slot) {
+  return recentSlotFailures(target, slot) >= UNHEALTHY_THRESHOLD;
+}
+
+/** Copy of a finished job for a single retry on another account slot. */
+function buildRerouteJob(job, jobId, slot) {
+  return {
+    jobId, target: job.target, prompt: job.prompt, fullPrompt: job.fullPrompt, aspectRatio: job.aspectRatio,
+    modelQuality: job.modelQuality, accountSlot: slot, timeoutSeconds: job.timeoutSeconds, images: job.images || [],
+    tabMode: job.tabMode, bringTabToFront: job.bringTabToFront, chatSessionMode: job.chatSessionMode || 'new_chat',
+    tabSessionId: job.tabSessionId, quality: job.quality, dispatchMode: job.dispatchMode, projectId: job.projectId || 'default',
+    source: job.source, receivedAt: job.receivedAt || Date.now(), deadline: Date.now() + 30 * 60 * 1000, limitRerouted: true
+  };
 }
 
 /** Earliest reset among limited accounts of a target (ms timestamp), or 0. */
@@ -339,7 +378,7 @@ function applyTierOverrides(proEmails, tierOverrides) {
  * Exhausted (quota) slots are skipped. Ties follow the Settings priority order, then the hinted slot.
  * Returns { slot, reason } or null when no account is known.
  */
-function chooseGeminiAccount(hintSlot, dispatchMode) {
+function chooseGeminiAccount(hintSlot, dispatchMode, excludeSlot) {
   const accounts = Array.from(knownGoogleAccounts.values()).filter(a => a && typeof a.slot === 'number' && a.email && !isEmailBlocked(a.email));
   if (accounts.length === 0) return null;
   const order = lastAccountPriorityOrder.length ? lastAccountPriorityOrder : [];
@@ -348,13 +387,15 @@ function chooseGeminiAccount(hintSlot, dispatchMode) {
     return i === -1 ? 100 + slot : i;
   };
   const tierRank = { pro: 0, unknown: 1, free: 2 };
-  const healthy = accounts.filter(a => !isSlotExhausted('gemini', a.slot));
+  const healthy = accounts.filter(a => !isSlotExhausted('gemini', a.slot) && a.slot !== excludeSlot);
   if (healthy.length === 0) return null;
   const scored = healthy.map(a => {
     const tier = getAccountTier(a);
     const busy = isSlotBusy('gemini', a.slot);
     // Pro: busy Pro still beats idle Free (queue on Pro). Others: idle first.
-    const bucket = tier === 'pro' ? (busy ? 1 : 0) : (busy ? 4 : (tier === 'unknown' ? 2 : 3));
+    let bucket = tier === 'pro' ? (busy ? 1 : 0) : (busy ? 4 : (tier === 'unknown' ? 2 : 3));
+    // Accounts that keep stalling go last, used only when nothing else is left.
+    if (isSlotUnhealthy('gemini', a.slot)) bucket += 10;
     return { a, tier, busy, bucket };
   });
   // Batch ("multi") mode spreads work: any idle account beats a busy Pro.
@@ -2749,6 +2790,12 @@ async function handleBridgeCommand(msg) {
       });
       pinnedByEmail = false;
     }
+    if (pinnedByEmail && target === 'gemini' && isSlotUnhealthy('gemini', parsedSlot)) {
+      emitAuditLog('ACCOUNT_SKIPPED_UNHEALTHY', `Job ${jobId}: requested account on slot ${parsedSlot} failed ${recentSlotFailures('gemini', parsedSlot)}x in the last 30m (stuck / no image); using the next best account`, {
+        jobId, target, accountSlot: parsedSlot, email: maskEmail(knownGoogleAccounts.get(parsedSlot)?.email)
+      });
+      pinnedByEmail = false;
+    }
     if (!pinnedByEmail && target === 'gemini') {
       const choice = chooseGeminiAccount(parsedSlot, dispatchMode);
       if (choice) {
@@ -3133,6 +3180,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     let { jobId, image, target, metadata } = message.data;
     // Ends the job, records a good result for this tab's chat, and starts the tab's next job.
     const job = finishJob(jobId, 'success');
+    if (job && job.target) clearSlotFailures(job.target, job.accountSlot ?? 0);
     if (!job) {
       // Second delivery for a job that already completed (or was cancelled): never forward it.
       console.log(`[MythicFrame BEI] Ignoring duplicate GENERATION_COMPLETED for ${jobId} (${metadata?.retrievalMethod || 'unknown'}).`);
@@ -3255,13 +3303,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (job.target === 'gemini' && !job.limitRerouted) {
         const choice = chooseGeminiAccount(slot, job.dispatchMode);
         if (choice && choice.slot !== slot) {
-          const retry = {
-            jobId, target: job.target, prompt: job.prompt, fullPrompt: job.fullPrompt, aspectRatio: job.aspectRatio,
-            modelQuality: job.modelQuality, accountSlot: choice.slot, timeoutSeconds: job.timeoutSeconds, images: job.images || [],
-            tabMode: job.tabMode, bringTabToFront: job.bringTabToFront, chatSessionMode: job.chatSessionMode || 'new_chat',
-            tabSessionId: job.tabSessionId, quality: job.quality, dispatchMode: job.dispatchMode, projectId: job.projectId || 'default',
-            source: job.source, receivedAt: job.receivedAt || Date.now(), deadline: Date.now() + 30 * 60 * 1000, limitRerouted: true
-          };
+          const retry = buildRerouteJob(job, jobId, choice.slot);
           emitAuditLog('JOB_REROUTED_LIMIT', `Job ${jobId}: slot ${slot} hit its limit; retrying on slot ${choice.slot} (${choice.reason})`, {
             jobId, target: job.target, accountSlot: choice.slot, email: maskEmail(knownGoogleAccounts.get(choice.slot)?.email)
           });
@@ -3281,10 +3323,35 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
     }
 
+    // Stuck / lost after reload / text-only: retry once on another account instead of failing,
+    // and tell the caller when this account keeps failing so it stops sending work there.
+    let finalError = error;
+    if (!rateLimited && job && job.target === 'gemini' && UNHEALTHY_FAILURE_RE.test(error || '')) {
+      const slot = job.accountSlot ?? 0;
+      const fails = recordSlotFailure('gemini', slot);
+      if (!job.limitRerouted) {
+        const choice = chooseGeminiAccount(slot, job.dispatchMode, slot);
+        if (choice) {
+          emitAuditLog('JOB_REROUTED_FAILURE', `Job ${jobId}: slot ${slot} failed (${String(error).slice(0, 80)}); retrying on slot ${choice.slot} (${choice.reason})`, {
+            jobId, target: job.target, accountSlot: choice.slot, email: maskEmail(knownGoogleAccounts.get(choice.slot)?.email)
+          });
+          sendToBridge({ type: "GENERATION_PROGRESS", data: { jobId, step: 'rerouted', detail: `Account on slot ${slot} failed. Retrying on slot ${choice.slot}...`, timestamp: Date.now() } });
+          routeJobToTab(buildRerouteJob(job, jobId, choice.slot)).catch(err => {
+            sendToBridge({ type: "GENERATION_FAILED", data: { jobId, error: `${error} (retry on another account failed: ${err.message || err})` } });
+          });
+          sendResponse({ ack: true });
+          return true;
+        }
+      }
+      if (fails >= UNHEALTHY_THRESHOLD) {
+        finalError = `${error} [Account on slot ${slot} (${maskEmail(knownGoogleAccounts.get(slot)?.email)}) failed ${fails}x in the last 30m; new requests will skip it. Do not resend to this account.]`;
+      }
+    }
+
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({
         type: "GENERATION_FAILED",
-        data: { jobId, error }
+        data: { jobId, error: finalError }
       }));
     }
     sendResponse({ ack: true });
