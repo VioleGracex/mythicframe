@@ -804,6 +804,13 @@
     }
   }
 
+  function isInsideNavigationOrSidebar(el) {
+    if (!el || !el.closest) return false;
+    return Boolean(el.closest(
+      'nav, [role="navigation"], mat-sidenav, bard-sidenav, side-navigation, .sidenav, .sidebar, .conversations-container, .chat-history, .conversation-list, [data-test-id*="sidenav" i], [data-test-id*="sidebar" i], [data-test-id*="conversation" i], [aria-label*="Main menu" i], [aria-label*="Chat history" i]'
+    ));
+  }
+
   async function ensureCreateImageMode(jobId = null, targetAspectRatio = '1:1') {
     try {
       // 1. Check if native Create image or aspect ratio button is already active
@@ -816,9 +823,10 @@
         ));
 
         const addBtn = toolsBtns.find(b => {
+          if (isInsideNavigationOrSidebar(b)) return false;
           const aria = (b.getAttribute('aria-label') || '').toLowerCase();
           const txt = (b.textContent || '').trim().toLowerCase();
-          return aria.includes('add') || aria.includes('tools') || aria.includes('more') || 
+          return aria.includes('add') || aria.includes('tools') ||
                  aria.includes('Ø¥Ø¶Ø§ÙØ©') || aria.includes('Ø£Ø¯ÙˆØ§Øª') || txt === '+';
         });
 
@@ -1591,29 +1599,35 @@
   async function clickDownloadForImage(imgEl, jobId) {
     try {
       const scope = (imgEl && imgEl.closest)
-        ? (imgEl.closest('message-content, model-response, .response-container, [data-test-id*="response"], single-image, generated-image, image-element') || document)
-        : document;
+        ? imgEl.closest('[role="dialog"], mat-dialog-container, message-content, model-response, .response-container, [data-test-id*="response"], single-image, generated-image, image-element')
+        : null;
+      const searchRoot = scope || document;
       const directSel = "button[aria-label*='download' i], [role='button'][aria-label*='download' i], button[mattooltip*='download' i], button[title*='download' i], a[download][href]";
-      let btn = scope.querySelector(directSel) || document.querySelector(directSel);
+      let btn = Array.from(searchRoot.querySelectorAll(directSel)).find(b => !isInsideNavigationOrSidebar(b))
+        || Array.from(document.querySelectorAll(directSel)).find(b => !isInsideNavigationOrSidebar(b));
       if (btn) {
         btn.click();
         if (jobId) reportProgress(jobId, 'full_size', 'Clicked Download control for full-size master...');
         return true;
       }
+      // Never scan document.body for generic "More" buttons — that would click conversation sidebar menus!
+      if (!scope) return false;
       const moreSel = "button[aria-label*='more' i], button[aria-label*='options' i], button[aria-label*='More options' i]";
-      const moreBtns = Array.from(scope.querySelectorAll(moreSel));
+      const moreBtns = Array.from(scope.querySelectorAll(moreSel)).filter(mb => !isInsideNavigationOrSidebar(mb) && !mb.closest('user-query, .user-query'));
       for (const mb of moreBtns) {
         try {
           mb.click();
           await new Promise(r => setTimeout(r, 450));
-          const items = Array.from(document.querySelectorAll("[role='menuitem'], .mat-mdc-menu-item, button"));
+          const items = Array.from(document.querySelectorAll("[role='menuitem'], .mat-mdc-menu-item, .cdk-overlay-pane button"));
           const dl = items.find(m => /download/.test(((m.innerText || m.textContent || '') + ' ' + (m.getAttribute('aria-label') || '')).toLowerCase()));
           if (dl) {
             dl.click();
             if (jobId) reportProgress(jobId, 'full_size', 'Selected "Download" from image menu for full-size master...');
             return true;
           }
-          document.body.click();
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+          const backdrop = document.querySelector('.cdk-overlay-backdrop');
+          if (backdrop) backdrop.click();
         } catch (e) {}
       }
       return false;
@@ -2915,6 +2929,8 @@
       }) || (document.querySelector("input[type='file']") ? "input[type='file']" : null);
 
       const hasImages = protocol.getAllImagesRecursively ? protocol.getAllImagesRecursively(document.body).some(img => protocol.isGeneratedImage(img)) : false;
+      const editorDialog = document.querySelector('[role="dialog"]:has(canvas), mat-dialog-container:has(canvas), .lightbox-container, .image-editor-container');
+      const editorCanvas = editorDialog ? editorDialog.querySelector('canvas') : null;
 
       sendResponse({
         success: true,
@@ -2923,9 +2939,16 @@
           composer: { ok: Boolean(composerMatch), selector: composerMatch || 'NOT FOUND' },
           sendButton: { ok: Boolean(sendMatch), selector: sendMatch || 'NOT FOUND' },
           uploadTrigger: { ok: Boolean(uploadMatch), selector: uploadMatch || 'NOT FOUND' },
-          imageOutput: { ok: hasImages, count: hasImages ? 1 : 0 }
+          imageOutput: { ok: hasImages, count: hasImages ? 1 : 0 },
+          nanoBananaEditor: { ok: Boolean(editorDialog), hasCanvas: Boolean(editorCanvas) }
         }
       });
+      return true;
+    }
+
+    if (request.action === 'EDITOR_ACTION') {
+      executeEditorAction(request.data || {});
+      sendResponse({ success: true, started: true });
       return true;
     }
 
@@ -3072,6 +3095,298 @@
       return true;
     }
   };
+
+  // ============================================================================
+  // NANO BANANA 3 INTERACTIVE EDITOR AUTOMATION (OPT-IN)
+  // ============================================================================
+  function findEditorDialog() {
+    const candidates = Array.from(document.querySelectorAll(
+      '[role="dialog"], mat-dialog-container, .cdk-overlay-pane, .lightbox-container, .full-size-preview, .image-editor-container, [class*="editor" i]'
+    ));
+    const dialogMatch = candidates.find(el => {
+      if (el.offsetWidth < 250 || el.offsetHeight < 250) return false;
+      return Boolean(el.querySelector('canvas')) || (Boolean(el.querySelector('img')) && !el.closest('model-response, .response-container'));
+    });
+    if (dialogMatch) return dialogMatch;
+
+    // Fallback: Gemini Nano Banana 3 editor often mounts a full-screen <canvas> outside role="dialog"
+    const bigCanvas = Array.from(document.querySelectorAll('canvas')).find(c => c.offsetWidth > 250 && c.offsetHeight > 250);
+    if (bigCanvas) {
+      return bigCanvas.closest('[class*="overlay" i], [class*="editor" i], [class*="modal" i], [class*="viewer" i], main, div') || bigCanvas.parentElement;
+    }
+    return null;
+  }
+
+  async function waitForImageAnalysisComplete(timeoutMs = 35000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const dialog = findEditorDialog() || document.body;
+      const text = (dialog.innerText || dialog.textContent || '').toLowerCase();
+      const isAnalyzingText = text.includes('analyzing your image') || text.includes('analyzing image');
+      const hasSpinner = Boolean(dialog.querySelector('mat-progress-bar, mat-progress-spinner, [role="progressbar"], .shimmer'));
+      if (!isAnalyzingText && !hasSpinner) {
+        await new Promise(r => setTimeout(r, 400));
+        return true;
+      }
+      await new Promise(r => setTimeout(r, 500));
+    }
+    return false;
+  }
+
+  async function openNanoBananaEditor(imgEl) {
+    let dialog = findEditorDialog();
+    if (dialog) return dialog;
+    if (!imgEl) return null;
+
+    // Trigger hover events so Gemini renders/reveals the "Edit" overlay button
+    const container = imgEl.closest('single-image, generated-image, image-element, model-response, .response-container, .attachment-preview, figure') || imgEl.parentElement;
+    try {
+      [imgEl, container].filter(Boolean).forEach(el => {
+        el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+        el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      });
+    } catch (e) {}
+    await new Promise(r => setTimeout(r, 250));
+
+    const editBtn = container ? Array.from(container.querySelectorAll('button, [role="button"]')).find(b => {
+      if (isInsideNavigationOrSidebar(b)) return false;
+      const txt = (b.textContent || '').trim().toLowerCase();
+      const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+      const tip = (b.getAttribute('mattooltip') || '').toLowerCase();
+      return txt === 'edit' || aria.includes('edit image') || aria === 'edit' || tip === 'edit';
+    }) : null;
+
+    if (editBtn) {
+      editBtn.click();
+      const start = Date.now();
+      while (Date.now() - start < 6000) {
+        dialog = findEditorDialog();
+        if (dialog) return dialog;
+        await new Promise(r => setTimeout(r, 250));
+      }
+    }
+
+    // Fallback: click the image itself
+    const clickTarget = imgEl.closest('button, [role="button"], a') || imgEl;
+    clickTarget.click();
+    const start2 = Date.now();
+    while (Date.now() - start2 < 6000) {
+      dialog = findEditorDialog();
+      if (dialog) return dialog;
+      await new Promise(r => setTimeout(r, 250));
+    }
+    return null;
+  }
+
+  function selectEditorTool(dialog, toolName) {
+    if (!dialog) return false;
+    const buttons = Array.from(dialog.querySelectorAll('button, [role="button"]')).filter(b => b.offsetWidth > 0 && b.offsetHeight > 0);
+    const patterns = {
+      prompt: /banana|prompt|edit|create|text/i,
+      brush: /brush|draw|paint|doodle|sketch|mask|inpaint/i,
+      isolate: /select|isolate|object|analyze|segment|magic|wand/i,
+      layers: /layer|split|stack|decompose|frame/i,
+      effects: /effect|sparkle|filter|style|recolor/i
+    };
+    const fallbackIdx = { prompt: 0, brush: 1, isolate: 2, layers: 3, effects: 4 };
+    const rx = patterns[toolName];
+    let targetBtn = rx ? buttons.find(b => {
+      const meta = [
+        b.getAttribute('aria-label') || '',
+        b.getAttribute('mattooltip') || '',
+        b.getAttribute('title') || '',
+        b.textContent || ''
+      ].join(' ');
+      return rx.test(meta);
+    }) : null;
+
+    if (!targetBtn) {
+      // Fallback: left-rail vertical toolbar buttons (exclude top-right close/undo/redo/more)
+      const leftRailBtns = buttons.filter(b => {
+        const rect = b.getBoundingClientRect();
+        const dRect = dialog.getBoundingClientRect();
+        return (rect.left - dRect.left) < Math.min(140, dRect.width * 0.2) && (rect.top - dRect.top) > 60;
+      });
+      const idx = fallbackIdx[toolName];
+      if (typeof idx === 'number' && leftRailBtns[idx]) {
+        targetBtn = leftRailBtns[idx];
+      }
+    }
+
+    if (targetBtn) {
+      targetBtn.click();
+      return true;
+    }
+    return false;
+  }
+
+  function dispatchCanvasStroke(targetEl, normalizedPoints) {
+    if (!targetEl || !Array.isArray(normalizedPoints) || normalizedPoints.length === 0) return;
+    const rect = targetEl.getBoundingClientRect();
+    const toClient = (pt) => ({
+      x: rect.left + Math.max(0, Math.min(1, pt.x)) * rect.width,
+      y: rect.top + Math.max(0, Math.min(1, pt.y)) * rect.height
+    });
+    const first = toClient(normalizedPoints[0]);
+    const fire = (type, client) => {
+      targetEl.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, clientX: client.x, clientY: client.y, pointerId: 1, pointerType: 'mouse', buttons: type === 'pointerup' ? 0 : 1
+      }));
+      const mouseType = type.replace('pointer', 'mouse');
+      targetEl.dispatchEvent(new MouseEvent(mouseType, {
+        bubbles: true, cancelable: true, clientX: client.x, clientY: client.y, buttons: type === 'pointerup' ? 0 : 1
+      }));
+    };
+    fire('pointerdown', first);
+    for (let i = 1; i < normalizedPoints.length; i++) {
+      fire('pointermove', toClient(normalizedPoints[i]));
+    }
+    fire('pointerup', toClient(normalizedPoints[normalizedPoints.length - 1]));
+  }
+
+  async function executeEditorAction(data = {}) {
+    const {
+      jobId,
+      action = 'isolate_object',
+      prompt = '',
+      images = [],
+      coordinates = null,
+      maskStrokes = [],
+      hexColor = '',
+      timeoutSeconds = 180
+    } = data;
+
+    if (!jobId) return;
+    activeRunningJobId = jobId;
+    const startedAt = Date.now();
+    const timeoutMs = (timeoutSeconds || 180) * 1000;
+
+    const fail = (errMsg) => {
+      if (activeRunningJobId === jobId) activeRunningJobId = null;
+      try {
+        chrome.runtime.sendMessage({ type: 'GENERATION_FAILED', data: { jobId, error: errMsg } });
+      } catch (e) {}
+    };
+
+    try {
+      reportProgress(jobId, 'editor_init', `Starting Nano Banana 3 editor action (${action})...`);
+
+      // 1. Locate target image (either attach or use latest image in active chat)
+      let targetImg = null;
+      if (Array.isArray(images) && images.length > 0) {
+        const composer = await waitForComposer(10000);
+        if (composer) {
+          clearOldAttachments();
+          await attachReferenceImages(images, composer, jobId, 60000);
+          await new Promise(r => setTimeout(r, 800));
+          const thumbs = Array.from(document.querySelectorAll('.chat-input-container img, .attachment-preview img, [data-test-id*="image"] img'));
+          targetImg = thumbs[thumbs.length - 1] || null;
+        }
+      }
+      if (!targetImg) {
+        const allImgs = (protocol.getAllImagesRecursively ? protocol.getAllImagesRecursively(document.body) : Array.from(document.querySelectorAll('img')))
+          .filter(img => protocol.isGeneratedImage(img) && img.naturalWidth > 120);
+        targetImg = allImgs[allImgs.length - 1] || null;
+      }
+      if (!targetImg) {
+        return fail('No target image found in active Gemini chat or attachment to open in Nano Banana 3 editor.');
+      }
+
+      // 2. Open Nano Banana 3 interactive editor & wait for "Analyzing your image..."
+      reportProgress(jobId, 'editor_open', 'Opening Nano Banana 3 interactive editor...');
+      const dialog = await openNanoBananaEditor(targetImg);
+      if (!dialog) {
+        return fail('Could not open Nano Banana 3 editor dialog on Gemini Web.');
+      }
+
+      reportProgress(jobId, 'editor_analyzing', 'Waiting for Gemini "Analyzing your image..." segmentation...');
+      await waitForImageAnalysisComplete(Math.min(45000, timeoutMs / 2));
+
+      const canvasEl = Array.from(dialog.querySelectorAll('canvas')).sort((a, b) => (b.width * b.height) - (a.width * a.height))[0]
+        || dialog.querySelector('img');
+
+      // 3. Select tool & perform interaction
+      if (action === 'brush_edit') {
+        selectEditorTool(dialog, 'brush');
+        await new Promise(r => setTimeout(r, 300));
+        if (Array.isArray(maskStrokes)) {
+          for (const stroke of maskStrokes) {
+            dispatchCanvasStroke(canvasEl, stroke);
+          }
+        }
+      } else if (action === 'split_layers') {
+        selectEditorTool(dialog, 'layers');
+        await new Promise(r => setTimeout(r, 500));
+      } else if (action === 'transparent_cutout') {
+        selectEditorTool(dialog, 'isolate');
+        await new Promise(r => setTimeout(r, 400));
+      } else {
+        selectEditorTool(dialog, 'isolate');
+        await new Promise(r => setTimeout(r, 300));
+        if (coordinates && typeof coordinates.x === 'number' && typeof coordinates.y === 'number') {
+          dispatchCanvasStroke(canvasEl, [coordinates]);
+          await new Promise(r => setTimeout(r, 400));
+        }
+      }
+
+      // 4. Submit edit prompt inside editor (if prompt or hexColor provided)
+      const fullEditPrompt = [
+        prompt,
+        hexColor ? `Use exact color ${hexColor}.` : '',
+        action === 'transparent_cutout' && !prompt ? 'Isolate the main subject on a completely transparent background.' : ''
+      ].filter(Boolean).join(' ').trim();
+
+      if (fullEditPrompt) {
+        reportProgress(jobId, 'editor_prompt', `Applying Nano Banana 3 edit: "${fullEditPrompt.slice(0, 80)}..."`);
+        const editorInput = dialog.querySelector('textarea, [contenteditable="true"], input[type="text"]');
+        if (editorInput) {
+          setComposerText(editorInput, fullEditPrompt);
+          await new Promise(r => setTimeout(r, 250));
+          const submitBtn = dialog.querySelector('button[aria-label*="Send" i], button[aria-label*="Apply" i], button[aria-label*="Generate" i], button[type="submit"]');
+          if (submitBtn && !submitBtn.disabled) {
+            submitBtn.click();
+          } else {
+            editorInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+          }
+          await waitForImageAnalysisComplete(Math.max(15000, timeoutMs - (Date.now() - startedAt)));
+        }
+      }
+
+      // 5. Harvest output image
+      reportProgress(jobId, 'editor_harvest', 'Capturing edited Nano Banana 3 asset...');
+      const updatedImg = dialog.querySelector('img') || targetImg;
+      let imageData = await captureFullSizeMaster(updatedImg, jobId, 'ultra_original');
+      if (!imageData && canvasEl && typeof canvasEl.toDataURL === 'function') {
+        try { imageData = canvasEl.toDataURL('image/png'); } catch (e) {}
+      }
+      if (!imageData) {
+        const res = await extractFullResolutionAsset(updatedImg, 'ultra_original');
+        imageData = res.finalData;
+      }
+
+      if (!imageData) {
+        return fail('Nano Banana 3 editor completed but no image output could be captured.');
+      }
+
+      if (activeRunningJobId === jobId) activeRunningJobId = null;
+      chrome.runtime.sendMessage({
+        type: 'GENERATION_COMPLETE',
+        data: {
+          jobId,
+          image: imageData,
+          metadata: {
+            target: 'gemini',
+            editorAction: action,
+            chatName: extractActiveChatName(),
+            email: extractGoogleAccountEmail(),
+            elapsedMs: Date.now() - startedAt
+          }
+        }
+      });
+    } catch (err) {
+      fail(err?.message || String(err));
+    }
+  }
 
   window.__MYTHIC_BEI_CLEAR_COMPOSER__ = clearComposer;
   window.__MYTHIC_BEI_CLICK_STOP_BUTTON__ = clickStopButton;

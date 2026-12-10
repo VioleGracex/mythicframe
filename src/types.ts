@@ -269,6 +269,7 @@ export interface ReferenceAsset {
 }
 
 export enum GenerationModel {
+  NANO_BANANA_3 = 'gemini-nano-banana-3',
   FLASH_3_1 = 'gemini-3.1-flash-image',
   PRO_3 = 'gemini-3-pro-image',
   FLASH_LITE_3_1 = 'gemini-3.1-flash-lite-image',

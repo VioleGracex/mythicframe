@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.7.1] — 2026-12-10 *(BEI Extension v1.6.7)*
+
+### Fixed
+- **Sidebar conversation context menus opening repeatedly**: `clickDownloadForImage()` in `gemini_content.js` fell back to `document` when no response container matched `imgEl.closest(...)`, causing `querySelectorAll("button[aria-label*='more' i]...")` to click every conversation's `⋮` menu in the left sidebar (`Share conversation / Pin / Rename / Delete`). Added `isInsideNavigationOrSidebar()` filtering across `clickDownloadForImage()` and `ensureCreateImageMode()`, scoped `clickDownloadForImage()` strictly to non-null containers (including `[role="dialog"]`), and used `Escape` / `.cdk-overlay-backdrop` to dismiss menus cleanly.
+- **Nano Banana 3 `Edit` button detection**: `openNanoBananaEditor()` now prioritizes clicking the `"Edit"` overlay button on Gemini Web images before falling back to clicking the image itself.
+
+---
+
+## [1.7.0] — 2026-12-10 *(BEI Extension v1.6.6)*
+
+### Added
+- **Nano Banana 3 Interactive Editor Automation (`bei-extension` + MCP)**:
+  - Added opt-in `EDITOR_ACTION` support in `gemini_content.js` and `background.js` to open Gemini Web's Nano Banana 3 image editor, wait for `"Analyzing your image..."` segmentation, select toolbar tools (`prompt`, `brush`, `isolate`, `layers`, `effects`), dispatch normalized canvas strokes, and harvest full-res outputs.
+  - Added `/api/bei/editor-action` in `beiBridge.ts`, `executeBeiEditorAction` in `beiClient.ts`, and `mythic_bei_editor_action` in `src/mcp/index.ts`.
+  - Added `GenerationModel.NANO_BANANA_3` (`gemini-nano-banana-3`) and native `background: 'TRANSPARENT'` `imageConfig` support in `geminiService.ts`.
+  - Updated `mf-bei` skill and MCP tool descriptions with Speed vs. Precision routing guidance.
+
+---
+
 ## [1.6.14] — 2026-12-07 *(BEI Extension v1.6.5)*
 
 ### Fixed

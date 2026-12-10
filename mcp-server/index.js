@@ -1773,6 +1773,72 @@ async function queryBEIText(options) {
     jobId: result.jobId
   };
 }
+async function executeBeiEditorAction(options) {
+  const {
+    action,
+    prompt = "",
+    images = [],
+    coordinates,
+    maskStrokes = [],
+    hexColor = "",
+    target = "gemini",
+    accountSlot = 0,
+    timeoutSeconds = 180
+  } = options;
+  const processedImages = [];
+  for (const img of images) {
+    if (img.startsWith("data:image/")) {
+      processedImages.push(img);
+    } else if (fs.existsSync(img)) {
+      const ext = path.extname(img).toLowerCase();
+      const mime = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+      const b64 = fs.readFileSync(img).toString("base64");
+      processedImages.push(`data:${mime};base64,${b64}`);
+    }
+  }
+  const response = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/editor-action`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action,
+      prompt,
+      images: processedImages,
+      coordinates,
+      maskStrokes,
+      hexColor,
+      target,
+      accountSlot,
+      timeoutSeconds
+    })
+  });
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({ message: response.statusText }));
+    throw new Error(errorData.message || `BEI editor action failed with status ${response.status}`);
+  }
+  const result = await response.json();
+  if (!result || !result.image) {
+    throw new Error("BEI editor action failed to return a valid image.");
+  }
+  const outDir = path.join(PROJECT_ROOT, "outputs", "bei");
+  if (!fs.existsSync(outDir)) {
+    fs.mkdirSync(outDir, { recursive: true });
+  }
+  const base64Data = result.image.replace(/^data:image\/\w+;base64,/, "");
+  const buffer = Buffer.from(base64Data, "base64");
+  const isPng = result.image.startsWith("data:image/png");
+  const isWebp = result.image.startsWith("data:image/webp");
+  const extension = isPng ? "png" : isWebp ? "webp" : "jpg";
+  const fileName = `bei_ed_${Date.now()}_${Math.random().toString(36).substring(2, 6)}.${extension}`;
+  const filePath = path.join(outDir, fileName);
+  fs.writeFileSync(filePath, buffer);
+  return {
+    success: true,
+    filePath,
+    imageBase64: result.image,
+    jobId: result.jobId,
+    metadata: result.metadata
+  };
+}
 
 // src/mcp/index.ts
 var server = new Server(
@@ -2144,7 +2210,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: "mythic_bei_generate",
-        description: "Generates an image via the Browser Extension Interface (BEI) using active Google Gemini or ChatGPT browser sessions with ZERO API key required.",
+        description: "Generates or edits an image via the Browser Extension Interface (BEI) using active Google Gemini or ChatGPT browser sessions with ZERO API key required. Supports Nano Banana 3 prompt features (HEX color codes, explicit font names, and same_chat multi-turn consistency) as the fastest default path.",
         inputSchema: {
           type: "object",
           properties: {
@@ -2274,6 +2340,24 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             timeoutSeconds: { type: "number", description: "Timeout in seconds (default 120)" }
           },
           required: ["prompt"]
+        }
+      },
+      {
+        name: "mythic_bei_editor_action",
+        description: "Opens Nano Banana 3's interactive image editor in Gemini Web via BEI for surgical edits (object isolation, brush masking, layer split, transparent cutout, HEX recoloring) at $0 API cost. Slower (~35-90s) than mythic_bei_generate; use only when localized pixel/layer control is needed.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            action: { type: "string", enum: ["isolate_object", "brush_edit", "split_layers", "transparent_cutout", "recolor_hex"], description: "Interactive Nano Banana 3 editor action" },
+            image: { type: "string", description: "Optional local file path or base64 data URI (uses latest image in active chat if omitted)" },
+            prompt: { type: "string", description: "Edit instruction (supports HEX codes e.g. #9333EA and exact font names)" },
+            coordinates: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } }, description: "Normalized [0..1] tap coordinates for object isolation" },
+            maskStrokes: { type: "array", description: "Array of normalized [0..1] point arrays for brush masking" },
+            hexColor: { type: "string", description: "Optional HEX color code (e.g. #00FFFF) for recoloring" },
+            accountSlot: { type: "number", description: "Account slot index (default 0)" },
+            timeoutSeconds: { type: "number", description: "Timeout in seconds (default 180)" }
+          },
+          required: ["action"]
         }
       }
     ]
@@ -2773,6 +2857,33 @@ Connected Browser Tabs (${settings.tabs?.length || 0}):
 `;
       });
       return { content: [{ type: "text", text }] };
+    } else if (name === "mythic_bei_editor_action") {
+      try {
+        const res = await executeBeiEditorAction({
+          action: args.action,
+          prompt: args.prompt || "",
+          images: args.image ? [args.image] : [],
+          coordinates: args.coordinates,
+          maskStrokes: args.maskStrokes || [],
+          hexColor: args.hexColor || "",
+          accountSlot: args.accountSlot ?? 0,
+          timeoutSeconds: args.timeoutSeconds || 180
+        });
+        return {
+          content: [{
+            type: "text",
+            text: `\u2705 Nano Banana 3 Editor Action (${args.action}) completed!
+Saved File: ${res.filePath}
+Job ID: ${res.jobId}
+Elapsed: ${res.metadata?.elapsedMs ? Math.round(res.metadata.elapsedMs / 1e3) + "s" : "N/A"}`
+          }]
+        };
+      } catch (err) {
+        return {
+          content: [{ type: "text", text: `\u274C Nano Banana 3 Editor Action Failed: ${err.message}` }],
+          isError: true
+        };
+      }
     } else if (name === "mythic_bei_chat") {
       const prompt = args.prompt;
       const images = args.images || [];

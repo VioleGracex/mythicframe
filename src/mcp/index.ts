@@ -48,6 +48,7 @@ import {
   fetchBEILibraryAssets,
   saveLibraryAssetToFile,
   queryBEIText,
+  executeBeiEditorAction,
   resolveCallerProject
 } from "./beiClient.js";
 
@@ -416,7 +417,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: "mythic_bei_generate",
-        description: "Generates an image via the Browser Extension Interface (BEI) using active Google Gemini or ChatGPT browser sessions with ZERO API key required.",
+        description: "Generates or edits an image via the Browser Extension Interface (BEI) using active Google Gemini or ChatGPT browser sessions with ZERO API key required. Supports Nano Banana 3 prompt features (HEX color codes, explicit font names, and same_chat multi-turn consistency) as the fastest default path.",
         inputSchema: {
           type: "object",
           properties: {
@@ -546,6 +547,24 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             timeoutSeconds: { type: "number", description: "Timeout in seconds (default 120)" }
           },
           required: ["prompt"]
+        }
+      },
+      {
+        name: "mythic_bei_editor_action",
+        description: "Opens Nano Banana 3's interactive image editor in Gemini Web via BEI for surgical edits (object isolation, brush masking, layer split, transparent cutout, HEX recoloring) at $0 API cost. Slower (~35-90s) than mythic_bei_generate; use only when localized pixel/layer control is needed.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            action: { type: "string", enum: ["isolate_object", "brush_edit", "split_layers", "transparent_cutout", "recolor_hex"], description: "Interactive Nano Banana 3 editor action" },
+            image: { type: "string", description: "Optional local file path or base64 data URI (uses latest image in active chat if omitted)" },
+            prompt: { type: "string", description: "Edit instruction (supports HEX codes e.g. #9333EA and exact font names)" },
+            coordinates: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } }, description: "Normalized [0..1] tap coordinates for object isolation" },
+            maskStrokes: { type: "array", description: "Array of normalized [0..1] point arrays for brush masking" },
+            hexColor: { type: "string", description: "Optional HEX color code (e.g. #00FFFF) for recoloring" },
+            accountSlot: { type: "number", description: "Account slot index (default 0)" },
+            timeoutSeconds: { type: "number", description: "Timeout in seconds (default 180)" }
+          },
+          required: ["action"]
         }
       }
     ],
@@ -987,6 +1006,31 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         text += `  - [${tab.target}] Tab #${tab.tabId} (Slot ${tab.accountSlot ?? 0}) - ${tab.email || 'pending'}\n`;
       });
       return { content: [{ type: "text", text }] };
+    }
+    else if (name === "mythic_bei_editor_action") {
+      try {
+        const res = await executeBeiEditorAction({
+          action: args.action,
+          prompt: args.prompt || "",
+          images: args.image ? [args.image] : [],
+          coordinates: args.coordinates,
+          maskStrokes: args.maskStrokes || [],
+          hexColor: args.hexColor || "",
+          accountSlot: args.accountSlot ?? 0,
+          timeoutSeconds: args.timeoutSeconds || 180
+        });
+        return {
+          content: [{
+            type: "text",
+            text: `✅ Nano Banana 3 Editor Action (${args.action}) completed!\nSaved File: ${res.filePath}\nJob ID: ${res.jobId}\nElapsed: ${res.metadata?.elapsedMs ? Math.round(res.metadata.elapsedMs / 1000) + 's' : 'N/A'}`
+          }]
+        };
+      } catch (err: any) {
+        return {
+          content: [{ type: "text", text: `❌ Nano Banana 3 Editor Action Failed: ${err.message}` }],
+          isError: true
+        };
+      }
     }
     else if (name === "mythic_bei_chat") {
       const prompt = args.prompt;

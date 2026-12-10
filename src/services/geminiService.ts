@@ -744,7 +744,8 @@ ${isPhotorealistic ? '9. [PHOTOREALISM OVERRIDE]: You MUST produce a lifelike ph
       systemInstruction,
       imageConfig: {
         aspectRatio: validAspectRatio,
-        ...(size ? { imageSize: size } : {})
+        ...(size ? { imageSize: size } : {}),
+        ...(activeModel.includes('nano-banana-3') && (bgConfig?.mode === 'transparent' || bgConfig?.mode === 'transparent_neo') ? { background: 'TRANSPARENT' } : {})
       }
     };
     if (seed !== undefined && seed !== null) {

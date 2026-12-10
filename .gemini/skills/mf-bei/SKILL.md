@@ -44,3 +44,7 @@ When `mythic_bei_generate` returns the local file path:
 1. Embed the generated image using standard markdown: `![Generated Image](file:///...)`.
 2. Provide a clickable markdown link: `[filename](file:///...)` so the user can easily open it in their IDE or image viewer.
 3. Show metadata: Account used, Job ID, and chosen download quality mode.
+
+## Nano Banana 3 Tool Selection (Speed vs. Precision)
+- **Fast Default (`mythic_bei_generate`)**: ~10–25s, $0 API cost. Supports Nano Banana 3 prompt features (HEX color codes like `#9333EA`, explicit font names, and `chatSessionMode: 'same_chat'` multi-turn edits). Use this for 90% of generation and iteration tasks.
+- **Interactive Editor (`mythic_bei_editor_action`)**: ~35–90s+, $0 API cost. Opens Gemini Web's Nano Banana 3 editor (`Analyzing your image...` + toolbar) for surgical `isolate_object`, `brush_edit`, `split_layers`, `transparent_cutout`, or `recolor_hex` operations. Use only when localized pixel/layer control is needed without regenerating the whole scene.

@@ -76,6 +76,18 @@ export interface BEITextOptions {
   timeoutSeconds?: number;
 }
 
+export interface BEIEditorActionOptions {
+  action: 'isolate_object' | 'brush_edit' | 'split_layers' | 'transparent_cutout' | 'recolor_hex';
+  prompt?: string;
+  images?: string[];
+  coordinates?: { x: number; y: number };
+  maskStrokes?: Array<Array<{ x: number; y: number }>>;
+  hexColor?: string;
+  target?: 'gemini';
+  accountSlot?: number;
+  timeoutSeconds?: number;
+}
+
 export interface BEITextResult {
   success: boolean;
   text: string;
@@ -739,6 +751,84 @@ export async function queryBEIText(options: BEITextOptions): Promise<BEITextResu
     success: true,
     text: result.text,
     jobId: result.jobId
+  };
+}
+
+/**
+ * Triggers an opt-in Nano Banana 3 interactive editor action (object isolation,
+ * brush masking, layer split, or transparent cutout) via the BEI Chrome extension.
+ */
+export async function executeBeiEditorAction(options: BEIEditorActionOptions): Promise<BEIGenerateResult> {
+  const {
+    action,
+    prompt = '',
+    images = [],
+    coordinates,
+    maskStrokes = [],
+    hexColor = '',
+    target = 'gemini',
+    accountSlot = 0,
+    timeoutSeconds = 180
+  } = options;
+
+  const processedImages: string[] = [];
+  for (const img of images) {
+    if (img.startsWith('data:image/')) {
+      processedImages.push(img);
+    } else if (fs.existsSync(img)) {
+      const ext = path.extname(img).toLowerCase();
+      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+      const b64 = fs.readFileSync(img).toString('base64');
+      processedImages.push(`data:${mime};base64,${b64}`);
+    }
+  }
+
+  const response = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/editor-action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action,
+      prompt,
+      images: processedImages,
+      coordinates,
+      maskStrokes,
+      hexColor,
+      target,
+      accountSlot,
+      timeoutSeconds
+    })
+  });
+
+  if (!response.ok) {
+    const errorData: any = await response.json().catch(() => ({ message: response.statusText }));
+    throw new Error(errorData.message || `BEI editor action failed with status ${response.status}`);
+  }
+
+  const result: any = await response.json();
+  if (!result || !result.image) {
+    throw new Error('BEI editor action failed to return a valid image.');
+  }
+
+  const outDir = path.join(PROJECT_ROOT, 'outputs', 'bei');
+  if (!fs.existsSync(outDir)) {
+    fs.mkdirSync(outDir, { recursive: true });
+  }
+
+  const base64Data = result.image.replace(/^data:image\/\w+;base64,/, '');
+  const buffer = Buffer.from(base64Data, 'base64');
+  const isPng = result.image.startsWith('data:image/png');
+  const isWebp = result.image.startsWith('data:image/webp');
+  const extension = isPng ? 'png' : (isWebp ? 'webp' : 'jpg');
+  const fileName = `bei_ed_${Date.now()}_${Math.random().toString(36).substring(2, 6)}.${extension}`;
+  const filePath = path.join(outDir, fileName);
+  fs.writeFileSync(filePath, buffer);
+
+  return {
+    success: true,
+    filePath,
+    imageBase64: result.image,
+    jobId: result.jobId,
+    metadata: result.metadata
   };
 }
 

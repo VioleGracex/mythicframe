@@ -711,6 +711,11 @@ export class BEIBridgeServer {
           return;
         }
 
+        if (req.method === 'POST' && url.pathname === '/api/bei/editor-action') {
+          this.handleEditorActionRequest(req, res);
+          return;
+        }
+
         if (req.method === 'POST' && url.pathname === '/api/bei/text') {
           this.handleTextRequest(req, res);
           return;
@@ -1554,6 +1559,92 @@ Tell the user which issue keeps happening and propose a code fix in MythicFrame 
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'INVALID_JSON', message: e.message }));
       }
+  }
+
+  public async handleEditorActionRequest(req: http.IncomingMessage, res: http.ServerResponse) {
+    if (!this.isConnected()) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        error: 'BEI_EXTENSION_DISCONNECTED',
+        message: 'MythicFrame BEI Chrome Extension is not connected.'
+      }));
+      return;
+    }
+
+    try {
+      const payload = await this.parseRequestBody(req);
+      const jobId = `bei_ed_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+      const target = payload.target || 'gemini';
+      const accountSlot = typeof payload.accountSlot === 'number' ? payload.accountSlot : 0;
+      const timeoutSeconds = Math.max(30, Number(payload.timeoutSeconds) || 180);
+
+      const jobPromise = new Promise<any>((resolve, reject) => {
+        const timeoutTimer = setTimeout(() => {
+          this.pendingJobs.delete(jobId);
+          reject(new Error(`BEI editor action timed out after ${timeoutSeconds}s`));
+        }, timeoutSeconds * 1000);
+
+        this.pendingJobs.set(jobId, {
+          jobId,
+          prompt: payload.prompt || payload.action || '',
+          resolve,
+          reject,
+          timeoutTimer,
+          target,
+          accountSlot
+        });
+      });
+
+      this.extensionSocket!.send(JSON.stringify({
+        type: 'EDITOR_ACTION',
+        data: {
+          jobId,
+          target,
+          accountSlot,
+          action: payload.action || 'isolate_object',
+          prompt: payload.prompt || '',
+          images: Array.isArray(payload.images) ? payload.images : [],
+          coordinates: payload.coordinates || null,
+          maskStrokes: Array.isArray(payload.maskStrokes) ? payload.maskStrokes : [],
+          hexColor: payload.hexColor || '',
+          timeoutSeconds,
+          tabMode: payload.tabMode || 'same_window_group',
+          bringTabToFront: payload.bringTabToFront ?? false,
+          blockedEmails: process.env.BEI_BLOCKED_EMAILS || ''
+        }
+      }));
+
+      jobPromise
+        .then(result => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          writeSessionAuditLog({
+            event: 'EDITOR_ACTION_COMPLETED',
+            target,
+            accountSlot: result.metadata?.accountSlot ?? accountSlot,
+            jobId,
+            details: `Nano Banana 3 editor action (${payload.action}) completed for job ${jobId}`
+          });
+          res.end(JSON.stringify(result));
+        })
+        .catch(err => {
+          writeSessionAuditLog({
+            event: 'EDITOR_ACTION_FAILED',
+            target,
+            accountSlot,
+            jobId,
+            details: `Nano Banana 3 editor action failed for job ${jobId}: ${err?.message || String(err)}`
+          });
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            error: 'BEI_EDITOR_ACTION_FAILED',
+            message: err?.message || String(err),
+            jobId
+          }));
+        });
+    } catch (e: any) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'INVALID_JSON', message: e.message }));
+    }
   }
 
   public async handleCancelRequest(req: http.IncomingMessage, res: http.ServerResponse) {

@@ -2864,6 +2864,43 @@ async function handleBridgeCommand(msg) {
     return;
   }
 
+  if (type === "EDITOR_ACTION") {
+    const { jobId, target = "gemini", action = "isolate_object", prompt = "", images = [], coordinates = null, maskStrokes = [], hexColor = "", accountSlot = 0, timeoutSeconds = 180, tabMode = 'same_window_group', bringTabToFront = false } = data || {};
+    applyBlockedEmails(data?.blockedEmails);
+    let parsedSlot = (typeof accountSlot === 'number') ? accountSlot : (parseInt(accountSlot, 10) || 0);
+    if (isSlotBlocked(parsedSlot)) {
+      const allowedSlot = getFirstAllowedSlot(0);
+      if (allowedSlot === null) {
+        if (jobId) sendToBridge({ type: "GENERATION_FAILED", data: { jobId, error: 'All known browser accounts are blocked by local BEI_BLOCKED_EMAILS restriction.' } });
+        return;
+      }
+      parsedSlot = allowedSlot;
+    }
+
+    let tabId = null;
+    try {
+      tabId = await findOrCreateTab(target, parsedSlot, tabMode, bringTabToFront, 'same_chat');
+      if (!tabId) throw new Error(`No browser tab found for ${target} slot ${parsedSlot}`);
+
+      lockTab(tabId);
+      activeJobs.set(jobId, { tabId, target, prompt, accountSlot: parsedSlot, isEditorAction: true, startedAt: Date.now() });
+
+      chrome.tabs.sendMessage(tabId, {
+        action: "EDITOR_ACTION",
+        data: { jobId, action, prompt, images, coordinates, maskStrokes, hexColor, timeoutSeconds }
+      }, () => {
+        if (chrome.runtime.lastError) {
+          console.warn("[MythicFrame BEI] Direct message warning for editor action:", chrome.runtime.lastError);
+        }
+      });
+    } catch (err) {
+      if (tabId) releaseTab(tabId);
+      activeJobs.delete(jobId);
+      sendToBridge({ type: "GENERATION_FAILED", data: { jobId, error: err.message || String(err) } });
+    }
+    return;
+  }
+
   if (type === "EXECUTE_TEXT_PROMPT") {
     const { jobId, target = "gemini", prompt, accountSlot = 0, timeoutSeconds = 60, tabMode = 'new_window_group', bringTabToFront = false, images = [] } = data;
     applyBlockedEmails(data?.blockedEmails);
