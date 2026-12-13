@@ -211,6 +211,10 @@ async function startServer() {
     beiBridge.handleReloadExtensionRequest(req as any, res as any);
   });
 
+  app.post("/api/bei/open-folder", (req, res) => {
+    beiBridge.handleOpenFolderRequest(req as any, res as any);
+  });
+
   app.get("/api/bei/refetch", (req, res) => {
     beiBridge.handleRefetchRequest(req as any, res as any);
   });

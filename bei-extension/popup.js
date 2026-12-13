@@ -345,6 +345,46 @@ document.addEventListener('DOMContentLoaded', () => {
     chrome.tabs.create({ url: `http://localhost:${BRIDGE_PORT}/api/bei/status` });
   });
 
+  async function openBeiFolder() {
+    const feedback = document.getElementById('launcherFeedback');
+    const showFeedback = (text, isError = false) => {
+      if (feedback) {
+        feedback.textContent = text;
+        feedback.style.display = 'block';
+        feedback.style.color = isError ? '#f87171' : '#4ade80';
+      }
+    };
+
+    const endpoints = [
+      `http://127.0.0.1:${BRIDGE_PORT}/api/bei/open-folder`,
+      `http://127.0.0.1:${STUDIO_PORT}/api/bei/open-folder`
+    ];
+
+    for (const url of endpoints) {
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Accept': 'application/json' },
+          signal: AbortSignal.timeout(2000)
+        });
+        if (res.ok) {
+          const data = await res.json();
+          showFeedback(`Opened: ${data.path || 'outputs/bei'}`);
+          setTimeout(() => { if (feedback) feedback.style.display = 'none'; }, 3000);
+          return;
+        }
+      } catch (e) {}
+    }
+
+    const dirInput = document.getElementById('projectDirInput');
+    const baseDir = (dirInput && dirInput.value.trim()) || DEFAULT_PROJECT_DIR;
+    const fallbackPath = `${baseDir.replace(/[\\/]+$/, '')}\\outputs\\bei`;
+    try { await navigator.clipboard.writeText(fallbackPath); } catch (e) {}
+    showFeedback(`⚠️ Bridge offline. Path copied: ${fallbackPath}`, true);
+  }
+
+  document.getElementById('openBeiFolderBtn')?.addEventListener('click', openBeiFolder);
+
   // Project Folder settings
   document.getElementById('saveProjectDirBtn').addEventListener('click', saveProjectDirectory);
   document.getElementById('copyProjectDirBtn').addEventListener('click', copyProjectDirectory);

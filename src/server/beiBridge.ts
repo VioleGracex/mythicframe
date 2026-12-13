@@ -771,6 +771,11 @@ export class BEIBridgeServer {
           return;
         }
 
+        if ((req.method === 'POST' || req.method === 'GET') && url.pathname === '/api/bei/open-folder') {
+          this.handleOpenFolderRequest(req, res);
+          return;
+        }
+
         if (req.method === 'POST' && (url.pathname === '/api/system/shutdown' || url.pathname === '/shutdown')) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ success: true, message: 'MythicFrame BEI Bridge is shutting down...' }));
@@ -2079,6 +2084,34 @@ Tell the user which issue keeps happening and propose a code fix in MythicFrame 
     } catch (err: any) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'REFETCH_FAILED', message: err.message }));
+    }
+  }
+
+  public async handleOpenFolderRequest(_req: http.IncomingMessage, res: http.ServerResponse) {
+    try {
+      const folderPath = path.join(process.cwd(), 'outputs', 'bei');
+      if (!fs.existsSync(folderPath)) {
+        fs.mkdirSync(folderPath, { recursive: true });
+      }
+
+      const cmd = process.platform === 'win32'
+        ? 'explorer.exe'
+        : process.platform === 'darwin'
+          ? 'open'
+          : 'xdg-open';
+
+      const child = spawn(cmd, [folderPath], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false
+      });
+      child.unref();
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true, path: folderPath }));
+    } catch (err: any) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'OPEN_FOLDER_FAILED', message: err.message }));
     }
   }
 
