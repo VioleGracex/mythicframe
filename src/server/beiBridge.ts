@@ -842,7 +842,7 @@ export class BEIBridgeServer {
         reject(err);
       });
 
-      this.httpServer.listen(this.port, '0.0.0.0', () => {
+      this.httpServer.listen(this.port, '127.0.0.1', () => {
         console.log(`⚡ MythicFrame BEI Bridge listening on unique port ${this.port} (WS & HTTP)`);
         resolve();
       });

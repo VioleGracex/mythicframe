@@ -1,12 +1,13 @@
 {
   "name": "mythicframe",
   "private": true,
-  "version": "1.7.1",
+  "version": "1.7.2",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
     "build:mcp": "esbuild src/mcp/index.ts --bundle --platform=node --format=esm --outfile=mcp-server/index.js --external:@modelcontextprotocol/sdk",
+    "build:firefox-ext": "node scripts/build-firefox-ext.mjs",
     "lint": "tsc --noEmit",
     "preview": "vite preview"
   },
