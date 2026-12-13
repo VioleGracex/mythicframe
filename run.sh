@@ -34,15 +34,5 @@ echo "BEI Bridge: http://localhost:58925"
 echo "========================================================"
 echo ""
 
-# 3. Open browser after short delay in background
-(
-    sleep 3
-    if command -v xdg-open &> /dev/null; then
-        xdg-open "http://localhost:3488" &> /dev/null || true
-    elif command -v open &> /dev/null; then
-        open "http://localhost:3488" &> /dev/null || true
-    fi
-) &
-
-# 4. Start Server
+# 3. Start Server
 npm run dev

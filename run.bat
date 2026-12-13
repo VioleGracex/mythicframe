@@ -70,10 +70,7 @@ echo BEI Bridge: http://localhost:58925
 echo ========================================================
 echo.
 
-:: 6. Launch browser in background only when the server actually becomes healthy and responds
-start "" /b powershell -NoProfile -ExecutionPolicy Bypass -Command "$ready = $false; for ($i=0; $i -lt 35; $i++) { Start-Sleep -Milliseconds 600; try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:3488/api/bei/status' -UseBasicParsing -TimeoutSec 1; if ($r.StatusCode -eq 200) { $ready = $true; break } } catch {} }; if ($ready) { Start-Process 'http://localhost:3488' }"
-
-:: 7. Start Server
+:: 6. Start Server
 call npm run dev
 
 if errorlevel 1 (
