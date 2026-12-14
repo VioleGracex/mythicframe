@@ -29,6 +29,7 @@
   function maybeCapture(blob) {
     if (!armed || !(blob instanceof Blob)) return;
     if (!/^image\//i.test(blob.type) && blob.size < 150000) return;
+    if (/webp/i.test(blob.type)) return; // WebP = on-page preview, never the full-size PNG master
     blobToDataUrl(blob).then((d) => {
       if (!d || !d.startsWith('data:image')) return;
       if (d.length > 700000) captured = true; // large enough to be the master, not a preview

@@ -1572,7 +1572,8 @@
       const onMsg = (e) => {
         if (e.source !== window || !e.data || e.data.source !== 'MYTHIC_BEI_PAGE' || e.data.type !== 'FULLSIZE_CAPTURE') return;
         const d = e.data.dataUrl;
-        if (typeof d === 'string' && d.startsWith('data:image') && d.length > 700000) finish({ success: true, dataUrl: d });
+        // Only the PNG/JPEG full-size master counts; a WebP is the on-page preview.
+        if (typeof d === 'string' && /^data:image\/(png|jpe?g)/i.test(d) && d.length > 700000) finish({ success: true, dataUrl: d });
       };
       window.addEventListener('message', onMsg);
       try { window.postMessage({ source: 'MYTHIC_BEI_CONTENT', type: 'ARM_FULLSIZE' }, '*'); } catch (e) {}
@@ -1688,7 +1689,7 @@
     if (quality === 'standard' || !imgEl || typeof chrome === 'undefined' || !chrome.runtime) return '';
     try {
       reportProgress(jobId, 'full_size', 'Requesting Gemini full-size (2K) master via Download...');
-      const pagePromise = awaitPageFullSize(22000);
+      const pagePromise = awaitPageFullSize(45000);
       const bgPromise = chrome.runtime.sendMessage({ type: 'ARM_FULLSIZE_CAPTURE', data: { jobId } }).catch(() => ({ success: false, dataUrl: '' }));
       await new Promise(r => setTimeout(r, 400));
       const clicked = await clickDownloadForImage(imgEl, jobId);
@@ -1696,7 +1697,7 @@
         const hb = setInterval(() => reportProgress(jobId, 'full_size', 'Rendering full-size (2K) master...'), 3000);
         let pageRes = null, bgRes = null;
         try { [pageRes, bgRes] = await Promise.all([pagePromise, bgPromise]); } finally { clearInterval(hb); }
-        const cap = [pageRes, bgRes].find(r => r && r.success && typeof r.dataUrl === 'string' && r.dataUrl.startsWith('data:image') && r.dataUrl.length > 700000);
+        const cap = [pageRes, bgRes].find(r => r && r.success && typeof r.dataUrl === 'string' && /^data:image\/(png|jpe?g)/i.test(r.dataUrl) && r.dataUrl.length > 700000);
         if (cap) {
           reportProgress(jobId, 'full_size_captured', `Full-size master captured (${Math.round(cap.dataUrl.length / 1024)} KB).`);
           try { chrome.runtime.sendMessage({ type: 'REMOVE_FULLSIZE_DOWNLOAD', data: { jobId } }); } catch (e) {}

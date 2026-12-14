@@ -3039,7 +3039,7 @@ async function fetchUrlAsBase64(url) {
   for (const targetUrl of candidates) {
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        const res = await fetch(targetUrl);
+        const res = await fetch(targetUrl, { headers: { 'Accept': 'image/png,image/jpeg;q=0.9,*/*;q=0.5' } });
         if (res.ok) {
           const mime = res.headers.get('content-type') || 'image/png';
           const buffer = await res.arrayBuffer();
@@ -3065,11 +3065,30 @@ async function fetchUrlAsBase64(url) {
   return url;
 }
 
+async function webpDataUrlToPng(dataUrl) {
+  try {
+    if (typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') return '';
+    const blob = await (await fetch(dataUrl)).blob();
+    const bmp = await createImageBitmap(blob);
+    const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+    canvas.getContext('2d').drawImage(bmp, 0, 0);
+    bmp.close();
+    const pngBlob = await canvas.convertToBlob({ type: 'image/png' });
+    const bytes = new Uint8Array(await pngBlob.arrayBuffer());
+    let binary = '';
+    for (let i = 0; i < bytes.byteLength; i += 8192) binary += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + 8192, bytes.byteLength)));
+    return `data:image/png;base64,${btoa(binary)}`;
+  } catch (e) {
+    console.warn('[MythicFrame BEI Worker] WebP->PNG conversion notice:', e);
+    return '';
+  }
+}
+
 async function fetchExactUrlAsBase64(url) {
   if (!url || typeof url !== 'string') return '';
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const res = await fetch(url, { credentials: 'include' });
+      const res = await fetch(url, { credentials: 'include', headers: { 'Accept': 'image/png,image/jpeg;q=0.9,*/*;q=0.5' } });
       if (res.ok) {
         const mime = res.headers.get('content-type') || 'image/jpeg';
         const bytes = new Uint8Array(await res.arrayBuffer());
@@ -3145,7 +3164,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const timer = setTimeout(() => {
       const p = pendingFullSizeCaptures.get(jobId);
       if (p) { pendingFullSizeCaptures.delete(jobId); p.resolve({ success: false, dataUrl: '' }); }
-    }, 25000);
+    }, 48000);
     pendingFullSizeCaptures.set(jobId, { resolve: sendResponse, timer });
     return true;
   }
@@ -3262,6 +3281,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
       } else if (typeof finalImage === 'string' && finalImage.startsWith('data:image')) {
         retrievalMethod = metadata?.retrievalMethod || 'in_page_data_uri';
+      }
+
+      // Never deliver WebP: re-encode to lossless PNG so saved files are .png.
+      if (typeof finalImage === 'string' && finalImage.startsWith('data:image/webp')) {
+        const png = await webpDataUrlToPng(finalImage);
+        if (png) {
+          finalImage = png;
+          if (metadata) metadata.convertedFromWebp = true;
+        }
       }
 
       // Upgrade any candidate or source URLs in metadata

@@ -387,10 +387,11 @@
           try {
             let res = null;
             try {
-              res = await fetch(targetUrl, { mode: 'cors' });
+              // No image/webp in Accept: Google's CDN negotiates format and would send WebP.
+              res = await fetch(targetUrl, { mode: 'cors', headers: { 'Accept': 'image/png,image/jpeg;q=0.9,*/*;q=0.5' } });
             } catch (e1) {
               try {
-                res = await fetch(targetUrl);
+                res = await fetch(targetUrl, { headers: { 'Accept': 'image/png,image/jpeg;q=0.9,*/*;q=0.5' } });
               } catch (e2) {}
             }
 
