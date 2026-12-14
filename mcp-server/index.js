@@ -1605,8 +1605,10 @@ async function generateWithBEI(options) {
     bringTabToFront = false,
     quality = "ultra_original",
     dispatchMode = "single",
-    chatSessionMode = "same_chat"
+    chatSessionMode = "same_chat",
+    mode = "image"
   } = options;
+  const animated = mode === "gif" || mode === "animate";
   let projectId = options.projectId;
   let proEmails;
   try {
@@ -1646,6 +1648,7 @@ async function generateWithBEI(options) {
     quality,
     dispatchMode,
     chatSessionMode,
+    mode,
     projectId: projectId || "default",
     source: "mcp",
     proEmails
@@ -1688,14 +1691,17 @@ async function generateWithBEI(options) {
   if (!fs.existsSync(outDir)) {
     fs.mkdirSync(outDir, { recursive: true });
   }
-  const base64Data = result.image.replace(/^data:image\/\w+;base64,/, "");
+  const base64Data = result.image.replace(/^data:[^;,]+;base64,/, "");
   let buffer = Buffer.from(base64Data, "base64");
   const isPng = result.image.startsWith("data:image/png");
+  const isGif = buffer.length > 6 && buffer.toString("ascii", 0, 4) === "GIF8";
+  const isMp4 = buffer.length > 12 && buffer.toString("ascii", 4, 8) === "ftyp";
+  const isWebm = buffer.length > 4 && buffer.readUInt32BE(0) === 440786851;
   const isWebp = result.image.startsWith("data:image/webp") || buffer.length > 12 && buffer.toString("utf8", 0, 4) === "RIFF" && buffer.toString("utf8", 8, 12) === "WEBP";
-  const extension = isPng ? "png" : isWebp ? "webp" : "jpg";
+  const extension = isGif ? "gif" : isMp4 ? "mp4" : isWebm ? "webm" : isPng ? "png" : isWebp ? "webp" : "jpg";
   const fileName = `bei_${Date.now()}_${Math.random().toString(36).substring(2, 6)}.${extension}`;
   const filePath = path.join(outDir, fileName);
-  if (buffer.length < 500 * 1024 && quality !== "standard") {
+  if (!animated && !isGif && !isMp4 && buffer.length < 500 * 1024 && quality !== "standard") {
     try {
       const downloadsDir = path.join(os.homedir(), "Downloads");
       if (fs.existsSync(downloadsDir)) {
@@ -2225,6 +2231,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             transparentBackground: { type: "boolean", description: "If true, isolates subject on a clean flat white background ready for transparent cutout." },
             cleanBackground: { type: "boolean", description: "Alias for transparentBackground." },
             chatSessionMode: { type: "string", enum: ["same_chat", "temporary_chat", "new_chat"], description: "Conversation session mode: 'same_chat' (reuses current conversation thread), 'new_chat' (forces fresh conversation), or 'temporary_chat'. Default: 'same_chat'" },
+            mode: { type: "string", enum: ["image", "gif", "animate", "restyle", "design", "visualize"], description: "Generation mode. 'image' (default). 'gif' asks Gemini for an animated GIF and saves the raw animated file (.gif/.webp/.mp4) untouched. 'animate' animates the reference image. 'restyle' re-renders the reference image in a new style, 'design' makes a graphic/layout design, 'visualize' makes an explanatory visual." },
             timeoutSeconds: { type: "number", description: "Timeout in seconds (default 120)" }
           },
           required: ["prompt"]
@@ -2637,7 +2644,19 @@ ${downloadSection}`;
       const effectiveStyle = resolveProjectArtStyle(args.style);
       const wantTransparent = Boolean(args.transparentBackground || args.cleanBackground);
       const effectiveBgConfig = wantTransparent ? { mode: "transparent", color: "#FFFFFF", allowTransparency: true } : defaultBgConfig;
-      if (!args.prompt.includes("SUBJECT:")) {
+      const genMode = args.mode || "image";
+      const MODE_PREFIX = {
+        gif: "Create an animated GIF: ",
+        animate: "Animate this image as a short looping GIF: ",
+        restyle: "Restyle this image: ",
+        design: "Create a design: ",
+        visualize: "Visualize: "
+      };
+      if (genMode !== "image") {
+        promptToSend = (MODE_PREFIX[genMode] || "") + args.prompt;
+        if (effectiveStyle) promptToSend += `
+Style: ${effectiveStyle.replace(/^,\s*/, "")}`;
+      } else if (!args.prompt.includes("SUBJECT:")) {
         const built = buildIllustrationPrompt(args.prompt, activeContext, effectiveStyle, effectiveBgConfig, []);
         promptToSend = built.textPrompt;
       } else if (effectiveStyle && !args.prompt.includes("STYLE:")) {
@@ -2665,6 +2684,7 @@ STYLE: ${effectiveStyle.replace(/^,\s*/, "")}
         quality: args.quality || "ultra_original",
         dispatchMode: args.dispatchMode || "single",
         chatSessionMode: args.chatSessionMode || "same_chat",
+        mode: genMode,
         timeoutSeconds: args.timeoutSeconds || 480
       });
       const formattedPath = beiRes.filePath.replace(/\\/g, "/");
@@ -2686,6 +2706,7 @@ STYLE: ${effectiveStyle.replace(/^,\s*/, "")}
           text: `IMAGE GENERATED SUCCESSFULLY VIA BEI!
 Image saved to: ${beiRes.filePath}${sizeMB}
 Job ID: ${beiRes.jobId}
+Mode: ${genMode}
 ${chatInfo}${accountInfo}Quality: ${args.quality || "ultra_original"}
 File Size: ${sizeMB.trim() || "Unknown"}
 ${wantTransparent ? "Background: Isolated on flat key for transparent cutout\n" : ""}

@@ -432,6 +432,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             transparentBackground: { type: "boolean", description: "If true, isolates subject on a clean flat white background ready for transparent cutout." },
             cleanBackground: { type: "boolean", description: "Alias for transparentBackground." },
             chatSessionMode: { type: "string", enum: ["same_chat", "temporary_chat", "new_chat"], description: "Conversation session mode: 'same_chat' (reuses current conversation thread), 'new_chat' (forces fresh conversation), or 'temporary_chat'. Default: 'same_chat'" },
+            mode: { type: "string", enum: ["image", "gif", "animate", "restyle", "design", "visualize"], description: "Generation mode. 'image' (default). 'gif' asks Gemini for an animated GIF and saves the raw animated file (.gif/.webp/.mp4) untouched. 'animate' animates the reference image. 'restyle' re-renders the reference image in a new style, 'design' makes a graphic/layout design, 'visualize' makes an explanatory visual." },
             timeoutSeconds: { type: "number", description: "Timeout in seconds (default 120)" }
           },
           required: ["prompt"]
@@ -822,7 +823,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         ? { mode: 'transparent', color: '#FFFFFF', allowTransparency: true } as any 
         : defaultBgConfig;
 
-      if (!args.prompt.includes("SUBJECT:")) {
+      const genMode: string = args.mode || 'image';
+      const MODE_PREFIX: Record<string, string> = {
+        gif: 'Create an animated GIF: ',
+        animate: 'Animate this image as a short looping GIF: ',
+        restyle: 'Restyle this image: ',
+        design: 'Create a design: ',
+        visualize: 'Visualize: '
+      };
+      if (genMode !== 'image') {
+        // Mode requests go to Gemini nearly verbatim: the illustration scaffolding would turn them back into a still image.
+        promptToSend = (MODE_PREFIX[genMode] || '') + args.prompt;
+        if (effectiveStyle) promptToSend += `\nStyle: ${effectiveStyle.replace(/^,\s*/, '')}`;
+      } else if (!args.prompt.includes("SUBJECT:")) {
         const built = buildIllustrationPrompt(args.prompt, activeContext, effectiveStyle, effectiveBgConfig, []);
         promptToSend = built.textPrompt;
       } else if (effectiveStyle && !args.prompt.includes("STYLE:")) {
@@ -847,6 +860,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         quality: args.quality || 'ultra_original',
         dispatchMode: args.dispatchMode || 'single',
         chatSessionMode: args.chatSessionMode || 'same_chat',
+        mode: genMode as any,
         timeoutSeconds: args.timeoutSeconds || 480
       });
       const formattedPath = beiRes.filePath.replace(/\\/g, '/');
@@ -864,7 +878,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       return {
         content: [{
           type: "text",
-          text: `IMAGE GENERATED SUCCESSFULLY VIA BEI!\nImage saved to: ${beiRes.filePath}${sizeMB}\nJob ID: ${beiRes.jobId}\n${chatInfo}${accountInfo}Quality: ${args.quality || 'ultra_original'}\nFile Size: ${sizeMB.trim() || 'Unknown'}\n${wantTransparent ? 'Background: Isolated on flat key for transparent cutout\n' : ''}\nPlease embed this image for the user, AND provide a clickable markdown link [${fileName}](file:///${formattedPath}) so they can easily open it!`
+          text: `IMAGE GENERATED SUCCESSFULLY VIA BEI!\nImage saved to: ${beiRes.filePath}${sizeMB}\nJob ID: ${beiRes.jobId}\nMode: ${genMode}\n${chatInfo}${accountInfo}Quality: ${args.quality || 'ultra_original'}\nFile Size: ${sizeMB.trim() || 'Unknown'}\n${wantTransparent ? 'Background: Isolated on flat key for transparent cutout\n' : ''}\nPlease embed this image for the user, AND provide a clickable markdown link [${fileName}](file:///${formattedPath}) so they can easily open it!`
         }]
       };
     }

@@ -1852,7 +1852,8 @@
     }
   }
 
-  async function executePrompt(jobId, prompt, timeoutSeconds = 150, images = [], quality = "ultra_original", aspectRatio = "1:1", modelQuality = "auto", retryCount = 0, chatSessionMode = "same_chat") {
+  async function executePrompt(jobId, prompt, timeoutSeconds = 150, images = [], quality = "ultra_original", aspectRatio = "1:1", modelQuality = "auto", retryCount = 0, chatSessionMode = "same_chat", mode = "image") {
+    const animatedMode = mode === "gif" || mode === "animate";
     // Deduplication guard: ignore redundant dispatches for the exact same active jobId
     if (activeRunningJobId === jobId && (window.__MYTHIC_BEI_ACTIVE_INTERVAL__)) {
       console.log(`[MythicFrame BEI] Job ${jobId} is already in-flight on this tab. Ignoring duplicate dispatch.`);
@@ -2141,8 +2142,19 @@
       let finalData = '';
       let srcUrl = (typeof imgOrUrl === 'string') ? imgOrUrl : (imgOrUrl.currentSrc || imgOrUrl.src || '');
 
+      // Animated result (GIF / video): keep the original bytes; canvas or full-size paths would flatten it to one frame.
+      if (animatedMode && srcUrl) {
+        try {
+          const blob = await (await fetch(srcUrl)).blob();
+          finalData = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
+          console.log(`[MythicFrame BEI] Captured animated result for job ${jobId} (${blob.type}, ${Math.round(blob.size / 1024)} KB)`);
+        } catch (e) {
+          console.warn('[MythicFrame BEI] Animated capture failed, falling back:', e);
+        }
+      }
+
       // Full-size (2K) master capture via Gemini's native Download (see captureFullSizeMaster).
-      if (typeof imgOrUrl !== 'string') {
+      if (!finalData && typeof imgOrUrl !== 'string') {
         finalData = await captureFullSizeMaster(imgOrUrl, jobId, quality);
       }
 
@@ -2156,8 +2168,8 @@
       const grid = protocol.detectCandidateGrid ? protocol.detectCandidateGrid(document.body) : null;
       const candidates = grid && grid.urls && grid.urls.length > 0 ? grid.urls : undefined;
 
-      const isBase64 = typeof finalData === 'string' && finalData.startsWith('data:image');
-      const retrievalMethod = isBase64 ? 'in_page_converted' : 'raw_url_passed';
+      const isBase64 = typeof finalData === 'string' && /^data:(image|video)\//.test(finalData);
+      const retrievalMethod = isBase64 ? (animatedMode ? 'animated_raw' : 'in_page_converted') : 'raw_url_passed';
 
       reportProgress(jobId, 'payload_ready', isBase64 
         ? `Asset captured as Base64 Data URI (${Math.round(finalData.length / 1024)} KB). Dispatching...`
@@ -2282,8 +2294,20 @@
       } catch (err) {}
     };
 
+    // GIF results render as <generated-video><img class="gif-image" src="blob:..."> (or a <video>).
+    const GIF_SELECTOR = 'generated-video img.gif-image, generated-video img, generated-video video';
+    const preExistingGifs = new Set(document.querySelectorAll(GIF_SELECTOR));
     const checkInterval = setInterval(async () => {
       try {
+        if (!imageDelivered && !jobCancelled && animatedMode) {
+          const fresh = Array.from(document.querySelectorAll(GIF_SELECTOR))
+            .filter(el => !preExistingGifs.has(el) && (el.currentSrc || el.src));
+          const el = fresh[fresh.length - 1];
+          if (el && (el.tagName !== 'IMG' || el.complete)) {
+            await deliverImage(el, el.naturalWidth || el.videoWidth || 640, el.naturalHeight || el.videoHeight || 360);
+            return;
+          }
+        }
         if (imageDelivered || jobCancelled) {
           clearInterval(checkInterval);
           if (window.__MYTHIC_BEI_ACTIVE_INTERVAL__ === checkInterval) {
@@ -2383,7 +2407,7 @@
             clearComposer();
             await new Promise(r => setTimeout(r, 500));
 
-            return executePrompt(jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, retryCount + 1);
+            return executePrompt(jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, retryCount + 1, chatSessionMode, mode);
           }
 
           let lastTurnMessageId = null;
@@ -2882,8 +2906,8 @@
   // CustomEvent listener for direct dispatch from executeScript
   window.addEventListener('__MYTHIC_BEI_EXECUTE_PROMPT__', (e) => {
     if (e.detail) {
-      const { jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode } = e.detail;
-      executePrompt(jobId, prompt, timeoutSeconds, images, quality || 'ultra_original', aspectRatio || '1:1', modelQuality || 'auto', 0, chatSessionMode || 'same_chat');
+      const { jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode } = e.detail;
+      executePrompt(jobId, prompt, timeoutSeconds, images, quality || 'ultra_original', aspectRatio || '1:1', modelQuality || 'auto', 0, chatSessionMode || 'same_chat', mode || 'image');
     }
   });
 
@@ -2954,8 +2978,8 @@
     }
 
     if (request.action === 'EXECUTE_PROMPT') {
-      const { jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode } = request.data || {};
-      executePrompt(jobId, prompt, timeoutSeconds, images, quality || 'ultra_original', aspectRatio || '1:1', modelQuality || 'auto', 0, chatSessionMode || 'same_chat');
+      const { jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode } = request.data || {};
+      executePrompt(jobId, prompt, timeoutSeconds, images, quality || 'ultra_original', aspectRatio || '1:1', modelQuality || 'auto', 0, chatSessionMode || 'same_chat', mode || 'image');
       sendResponse({ success: true, started: true });
       return true;
     }

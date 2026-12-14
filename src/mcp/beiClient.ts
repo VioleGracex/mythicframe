@@ -56,6 +56,8 @@ export interface BEIGenerateOptions {
   quality?: 'standard' | 'high' | 'ultra_original';
   dispatchMode?: 'single' | 'multi';
   chatSessionMode?: 'same_chat' | 'temporary_chat' | 'new_chat';
+  /** Generation mode: 'image' (default) or 'gif'/'animate' (animated output kept as raw bytes). Restyle/design/visualize are prompt presets. */
+  mode?: 'image' | 'gif' | 'animate' | 'restyle' | 'design' | 'visualize';
   /** Project the job belongs to. A tab switching to a different project always starts a new chat. */
   projectId?: string;
 }
@@ -559,8 +561,10 @@ export async function generateWithBEI(options: BEIGenerateOptions): Promise<BEIG
     bringTabToFront = false,
     quality = 'ultra_original',
     dispatchMode = 'single',
-    chatSessionMode = 'same_chat'
+    chatSessionMode = 'same_chat',
+    mode = 'image'
   } = options;
+  const animated = mode === 'gif' || mode === 'animate';
 
   let projectId = options.projectId;
   let proEmails: string[] | undefined;
@@ -604,6 +608,7 @@ export async function generateWithBEI(options: BEIGenerateOptions): Promise<BEIG
     quality,
     dispatchMode,
     chatSessionMode,
+    mode,
     projectId: projectId || 'default',
     source: 'mcp',
     proEmails
@@ -649,17 +654,20 @@ export async function generateWithBEI(options: BEIGenerateOptions): Promise<BEIG
     fs.mkdirSync(outDir, { recursive: true });
   }
 
-  const base64Data = result.image.replace(/^data:image\/\w+;base64,/, '');
+  const base64Data = result.image.replace(/^data:[^;,]+;base64,/, '');
   let buffer = Buffer.from(base64Data, 'base64');
   const isPng = result.image.startsWith('data:image/png');
+  const isGif = buffer.length > 6 && buffer.toString('ascii', 0, 4) === 'GIF8';
+  const isMp4 = buffer.length > 12 && buffer.toString('ascii', 4, 8) === 'ftyp';
+  const isWebm = buffer.length > 4 && buffer.readUInt32BE(0) === 0x1A45DFA3;
   const isWebp = result.image.startsWith('data:image/webp') || (buffer.length > 12 && buffer.toString('utf8', 0, 4) === 'RIFF' && buffer.toString('utf8', 8, 12) === 'WEBP');
-  const extension = isPng ? 'png' : (isWebp ? 'webp' : 'jpg');
+  const extension = isGif ? 'gif' : isMp4 ? 'mp4' : isWebm ? 'webm' : isPng ? 'png' : (isWebp ? 'webp' : 'jpg');
   const fileName = `bei_${Date.now()}_${Math.random().toString(36).substring(2, 6)}.${extension}`;
   const filePath = path.join(outDir, fileName);
 
   // Safety net: if returned payload is a low-res thumbnail (< 500 KB) and quality is ultra_original,
   // check if Chrome downloaded the full ~2.4MB master into OS Downloads folder
-  if (buffer.length < 500 * 1024 && quality !== 'standard') {
+  if (!animated && !isGif && !isMp4 && buffer.length < 500 * 1024 && quality !== 'standard') {
     try {
       const downloadsDir = path.join(os.homedir(), 'Downloads');
       if (fs.existsSync(downloadsDir)) {

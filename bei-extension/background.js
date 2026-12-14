@@ -493,13 +493,15 @@ detectExtensionBrowser().catch(() => {});
 
 // Load saved project folder path and cached Google accounts
 let currentProjectDir = DEFAULT_PROJECT_DIR;
+let projectDirManual = false; // true once the user saves a folder in the popup
 let storedDefaultModelQuality = 'auto';
 let storedDefaultAspectRatio = '1:1';
 if (chrome.storage && chrome.storage.local) {
-  chrome.storage.local.get(['mythicProjectDir', 'mythicKnownGoogleAccounts', 'defaultModelQuality', 'defaultAspectRatio'], (result) => {
+  chrome.storage.local.get(['mythicProjectDir', 'mythicProjectDirManual', 'mythicKnownGoogleAccounts', 'defaultModelQuality', 'defaultAspectRatio'], (result) => {
     if (result && result.mythicProjectDir) {
       currentProjectDir = result.mythicProjectDir;
     }
+    projectDirManual = Boolean(result && result.mythicProjectDirManual);
     if (result && result.defaultModelQuality) {
       storedDefaultModelQuality = result.defaultModelQuality;
     }
@@ -840,6 +842,7 @@ async function connectBridge() {
           browser: cachedBrowserInfo.browser,
           browserName: cachedBrowserInfo.browserName,
           projectDir: currentProjectDir,
+          projectDirManual,
           tabs,
           accounts: Array.from(knownGoogleAccounts.values()),
           timestamp: Date.now()
@@ -1590,7 +1593,7 @@ async function findOrCreateTab(target, accountSlot = 0, tabMode = 'new_window_gr
  * 3. If needed, opens a fresh background tab and dispatches
  * 4. 100% eliminates "Receiving end does not exist" failure
  */
-async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds = 900, accountSlot = 0, images = [], tabMode = 'new_window_group', bringTabToFront = false, aspectRatio = '1:1', quality = 'ultra_original', modelQuality = 'auto', chatSessionMode = 'same_chat') {
+async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds = 900, accountSlot = 0, images = [], tabMode = 'new_window_group', bringTabToFront = false, aspectRatio = '1:1', quality = 'ultra_original', modelQuality = 'auto', chatSessionMode = 'same_chat', mode = 'image') {
   // Step 1: Attempt direct message dispatch with script injection
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
@@ -1599,7 +1602,7 @@ async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds 
         const timer = setTimeout(() => reject(new Error('tabs.sendMessage timeout after 4s')), 4000);
         chrome.tabs.sendMessage(tabId, {
           action: "EXECUTE_PROMPT",
-          data: { jobId, target, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode }
+          data: { jobId, target, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode }
         }, (response) => {
           clearTimeout(timer);
           if (chrome.runtime.lastError) {
@@ -1631,7 +1634,7 @@ async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds 
       const timer = setTimeout(() => reject(new Error('tabs.sendMessage reload attempt timeout after 4s')), 4000);
       chrome.tabs.sendMessage(tabId, {
         action: "EXECUTE_PROMPT",
-        data: { jobId, target, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode }
+        data: { jobId, target, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode }
       }, (response) => {
         clearTimeout(timer);
         if (chrome.runtime.lastError) {
@@ -1654,17 +1657,17 @@ async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds 
   try {
     const results = await chrome.scripting.executeScript({
       target: { tabId },
-      func: (jId, pText, tSec, imgs, qVal, arVal, mqVal, csMode) => {
+      func: (jId, pText, tSec, imgs, qVal, arVal, mqVal, csMode, mdVal) => {
         if (typeof window.__MYTHIC_BEI_EXECUTE_PROMPT__ === 'function') {
-          window.__MYTHIC_BEI_EXECUTE_PROMPT__(jId, pText, tSec, imgs, qVal, arVal, mqVal, 0, csMode);
+          window.__MYTHIC_BEI_EXECUTE_PROMPT__(jId, pText, tSec, imgs, qVal, arVal, mqVal, 0, csMode, mdVal);
           return { success: true, method: 'global_fn' };
         }
         window.dispatchEvent(new CustomEvent('__MYTHIC_BEI_EXECUTE_PROMPT__', {
-          detail: { jobId: jId, prompt: pText, timeoutSeconds: tSec, images: imgs, quality: qVal, aspectRatio: arVal, modelQuality: mqVal, chatSessionMode: csMode }
+          detail: { jobId: jId, prompt: pText, timeoutSeconds: tSec, images: imgs, quality: qVal, aspectRatio: arVal, modelQuality: mqVal, chatSessionMode: csMode, mode: mdVal }
         }));
         return { success: true, method: 'custom_event' };
       },
-      args: [jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode]
+      args: [jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode]
     });
 
     if (results && results[0] && results[0].result && results[0].result.success) {
@@ -2434,7 +2437,7 @@ async function startJobOnTab(job, tabId) {
     tabId, target, prompt, fullPrompt, images, timeoutSeconds, tabMode, bringTabToFront, quality,
     accountSlot, aspectRatio, modelQuality, submitted: false, dispatchMode: dispatchMode || 'single',
     projectId, chatMode, chatReason, receivedAt: job.receivedAt, startedAt: Date.now(),
-    source, deadline: job.deadline, tabSessionId: job.tabSessionId, chatSessionMode: job.chatSessionMode,
+    source, deadline: job.deadline, tabSessionId: job.tabSessionId, chatSessionMode: job.chatSessionMode, mode: job.mode || 'image',
     limitRerouted: Boolean(job.limitRerouted)
   });
   persistSessionJobs();
@@ -2461,7 +2464,7 @@ async function startJobOnTab(job, tabId) {
   const live = activeJobs.get(jobId);
   if (live) live.dispatching = true;
   try {
-    await dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds, accountSlot, images, tabMode, bringTabToFront, aspectRatio, quality, modelQuality, chatMode);
+    await dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds, accountSlot, images, tabMode, bringTabToFront, aspectRatio, quality, modelQuality, chatMode, job.mode || 'image');
   } finally {
     const j = activeJobs.get(jobId);
     if (j) j.dispatching = false;
@@ -2499,6 +2502,16 @@ function reconcileWithServer(pendingJobIds) {
 
 async function handleBridgeCommand(msg) {
   const { type, data } = msg;
+
+  if (type === "PROJECT_DIR") {
+    // Auto-detected by the bridge (it runs inside the MythicFrame folder) unless the user pinned one.
+    if (!projectDirManual && data && data.projectDir && data.projectDir !== currentProjectDir) {
+      currentProjectDir = data.projectDir;
+      chrome.storage?.local?.set({ mythicProjectDir: currentProjectDir });
+      console.log(`[MythicFrame BEI] Project folder auto-detected: ${currentProjectDir}`);
+    }
+    return;
+  }
 
   if (type === "LIST_TABS") {
     const tabs = await discoverTabs();
@@ -2739,7 +2752,7 @@ async function handleBridgeCommand(msg) {
   }
 
   if (type === "EXECUTE_PROMPT") {
-    const { jobId, target = "gemini", prompt, projectId = 'default', source = 'unknown', fullPrompt, aspectRatio, modelQuality, timeoutSeconds, images = [], tabMode = 'same_window_group', bringTabToFront = false, chatSessionMode = 'same_chat', tabSessionId = null, quality = 'ultra_original', dispatchMode = 'single', preferredEmail, email } = data;
+    const { jobId, target = "gemini", prompt, projectId = 'default', source = 'unknown', fullPrompt, aspectRatio, modelQuality, timeoutSeconds, images = [], tabMode = 'same_window_group', bringTabToFront = false, chatSessionMode = 'same_chat', mode = 'image', tabSessionId = null, quality = 'ultra_original', dispatchMode = 'single', preferredEmail, email } = data;
     let parsedSlot = (typeof data.accountSlot === 'number') ? data.accountSlot : undefined;
 
     applyTierOverrides(data.proEmails, data.tierOverrides);
@@ -2851,7 +2864,7 @@ async function handleBridgeCommand(msg) {
     const receivedAt = Date.now();
     const jobData = {
       jobId, target, prompt, fullPrompt, aspectRatio, modelQuality, accountSlot: parsedSlot, timeoutSeconds, images,
-      tabMode, bringTabToFront, chatSessionMode, tabSessionId, quality, dispatchMode,
+      tabMode, bringTabToFront, chatSessionMode, mode, tabSessionId, quality, dispatchMode,
       projectId: projectId || 'default', source, receivedAt,
       deadline: receivedAt + 30 * 60 * 1000 // hard safety net; the server normally cancels much earlier
     };
@@ -3279,12 +3292,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         } else {
           retrievalMethod = 'raw_url_fallback';
         }
-      } else if (typeof finalImage === 'string' && finalImage.startsWith('data:image')) {
+      } else if (typeof finalImage === 'string' && /^data:(image|video)\//.test(finalImage)) {
         retrievalMethod = metadata?.retrievalMethod || 'in_page_data_uri';
       }
 
       // Never deliver WebP: re-encode to lossless PNG so saved files are .png.
-      if (typeof finalImage === 'string' && finalImage.startsWith('data:image/webp')) {
+      // Animated WebP (gif/animate modes) stays as is: PNG re-encode would keep only the first frame.
+      const animatedJob = job && (job.mode === 'gif' || job.mode === 'animate');
+      if (!animatedJob && typeof finalImage === 'string' && finalImage.startsWith('data:image/webp')) {
         const png = await webpDataUrlToPng(finalImage);
         if (png) {
           finalImage = png;
@@ -3499,8 +3514,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "SET_PROJECT_DIR") {
     const newDir = message.projectDir || DEFAULT_PROJECT_DIR;
     currentProjectDir = newDir;
+    projectDirManual = Boolean(message.projectDir);
     if (chrome.storage && chrome.storage.local) {
-      chrome.storage.local.set({ mythicProjectDir: newDir });
+      chrome.storage.local.set({ mythicProjectDir: newDir, mythicProjectDirManual: projectDirManual });
     }
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({
@@ -3702,7 +3718,9 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
             job.bringTabToFront,
             job.aspectRatio,
             job.quality,
-            job.modelQuality
+            job.modelQuality,
+            job.chatSessionMode || 'same_chat',
+            job.mode || 'image'
           );
         }
       }

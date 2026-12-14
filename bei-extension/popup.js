@@ -122,23 +122,39 @@ function loadProjectDirectory() {
   const dirInput = document.getElementById('projectDirInput');
   const saveStatus = document.getElementById('saveStatus');
 
-  chrome.storage.local.get(['mythicProjectDir'], (result) => {
-    if (result && result.mythicProjectDir) {
-      dirInput.value = result.mythicProjectDir;
-    } else {
-      dirInput.value = DEFAULT_PROJECT_DIR;
-    }
+  chrome.storage.local.get(['mythicProjectDir', 'mythicProjectDirManual'], async (result) => {
+    dirInput.value = (result && result.mythicProjectDir) || '';
     saveStatus.style.display = 'none';
+    if (result && result.mythicProjectDirManual && result.mythicProjectDir) return;
+    // Not pinned by the user: ask the running bridge where MythicFrame lives.
+    for (const port of [BRIDGE_PORT, STUDIO_PORT]) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/api/bei/config`, { signal: AbortSignal.timeout(1500) });
+        if (!res.ok) continue;
+        const cfg = await res.json();
+        if (cfg && cfg.projectDir) {
+          dirInput.value = cfg.projectDir;
+          chrome.storage.local.set({ mythicProjectDir: cfg.projectDir });
+          saveStatus.textContent = 'Auto-detected';
+          saveStatus.style.display = 'inline-block';
+          setTimeout(() => { saveStatus.style.display = 'none'; }, 2000);
+          return;
+        }
+      } catch (e) {}
+    }
+    if (!dirInput.value) dirInput.placeholder = 'Start MythicFrame to auto-detect, or paste the folder';
   });
 }
 
 function saveProjectDirectory() {
   const dirInput = document.getElementById('projectDirInput');
   const saveStatus = document.getElementById('saveStatus');
-  const path = dirInput.value.trim() || DEFAULT_PROJECT_DIR;
+  const path = dirInput.value.trim();
 
-  chrome.storage.local.set({ mythicProjectDir: path }, () => {
+  // An empty field un-pins the folder so the bridge auto-detects it again.
+  chrome.storage.local.set({ mythicProjectDir: path, mythicProjectDirManual: Boolean(path) }, () => {
     chrome.runtime.sendMessage({ type: 'SET_PROJECT_DIR', projectDir: path });
+    if (!path) { loadProjectDirectory(); return; }
     saveStatus.textContent = 'Saved!';
     saveStatus.style.display = 'inline-block';
     setTimeout(() => {

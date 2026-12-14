@@ -2,6 +2,27 @@ import http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import path from 'path';
 import fs from 'fs';
+
+// Finds the MythicFrame folder: MYTHICFRAME_ROOT, else walk up from the working dir and from this file.
+function detectMythicFrameRoot(): string {
+  const env = process.env.MYTHICFRAME_ROOT;
+  if (env && fs.existsSync(env)) return path.resolve(env);
+  const isRoot = (dir: string) => {
+    try { return JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).name === 'mythicframe'; } catch { return false; }
+  };
+  const starts = [process.cwd()];
+  try { starts.push(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))); } catch {}
+  for (const start of starts) {
+    let dir = path.resolve(start);
+    for (let i = 0; i < 6; i++) {
+      if (isRoot(dir)) return dir;
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  return process.cwd();
+}
 import { spawn, execSync } from 'child_process';
 import os from 'os';
 
@@ -324,7 +345,8 @@ export class BEIBridgeServer {
   private pendingLibraryRequests = new Map<string, { resolve: (val: any) => void; reject: (err: any) => void; timer: any }>();
   private lastHeartbeat = Date.now();
   private extensionVersion = '1.5.6';
-  private projectDir = process.cwd();
+  // The bridge runs inside the MythicFrame project, so its own folder is the source of truth.
+  private projectDir = detectMythicFrameRoot();
   public latestProgress: Record<string, { step: string; detail: string; timestamp: number }> = {};
   public globalProgress: { step: string; detail: string; timestamp: number } | null = null;
   public payloadHistory: Map<string, BEIPayloadStatus> = new Map();
@@ -930,7 +952,9 @@ export class BEIBridgeServer {
         client.lastSeen = Date.now();
       }
       if (data?.version) this.extensionVersion = data.version;
-      if (data?.projectDir) this.projectDir = data.projectDir;
+      // Only take the extension's folder when it really exists here (user pinned one); otherwise tell it ours.
+      if (data?.projectDirManual && data?.projectDir && fs.existsSync(data.projectDir)) this.projectDir = data.projectDir;
+      try { this.extensionSocket?.send(JSON.stringify({ type: 'PROJECT_DIR', data: { projectDir: this.projectDir } })); } catch {}
       if (Array.isArray(data?.tabs)) {
         this.knownTabs = data.tabs;
       }
@@ -945,7 +969,7 @@ export class BEIBridgeServer {
     }
 
     if (type === 'update_project_dir') {
-      if (data?.projectDir) {
+      if (data?.projectDir && fs.existsSync(data.projectDir)) {
         this.projectDir = data.projectDir;
         console.log(`[MythicFrame BEI Bridge] Updated project directory from extension: ${this.projectDir}`);
       }
@@ -1142,7 +1166,7 @@ export class BEIBridgeServer {
           }
 
           // Candidate Rescue: If primary image was corrupted or rejected, check candidate URLs
-          if (!image || (!image.startsWith('data:image') && !image.startsWith('http'))) {
+          if (!image || (!image.startsWith('data:image') && !image.startsWith('data:video') && !image.startsWith('http'))) {
             const candidateUrls = Array.isArray(data.metadata?.candidates) ? data.metadata.candidates : [];
             const validCandidate = candidateUrls.find((c: string) => 
               typeof c === 'string' && 
@@ -1156,7 +1180,7 @@ export class BEIBridgeServer {
           }
 
           // Image validation: Accept valid Data URIs OR valid remote image URLs
-          const isDataUri = typeof image === 'string' && image.startsWith('data:image') && image.length > 512;
+          const isDataUri = typeof image === 'string' && /^data:(image|video)\//.test(image) && image.length > 512;
           const isRemoteUrl = typeof image === 'string' && (image.startsWith('http://') || image.startsWith('https://')) && image.length > 15 && !image.includes('gemini.google.com');
           const isValidImage = isDataUri || isRemoteUrl;
 
@@ -1389,7 +1413,7 @@ Tell the user which issue keeps happening and propose a code fix in MythicFrame 
   public async handleGenerateRequest(req: http.IncomingMessage, res: http.ServerResponse) {
     try {
       const payload = await this.parseRequestBody(req);
-      const { target = 'gemini', prompt, fullPrompt, aspectRatio = '16:9', accountSlot, timeoutSeconds = 120, images = [], tabMode = 'same_window_group', bringTabToFront = false, chatSessionMode = 'same_chat', tabSessionId, preferredBrowser, browser, preferredEmail, email } = payload;
+      const { target = 'gemini', prompt, fullPrompt, aspectRatio = '16:9', accountSlot, timeoutSeconds = 120, images = [], tabMode = 'same_window_group', bringTabToFront = false, chatSessionMode = 'same_chat', mode = 'image', tabSessionId, preferredBrowser, browser, preferredEmail, email } = payload;
 
       const blockedEmails = this.getBlockedEmails();
       const requestedEmail = preferredEmail || email;
@@ -1515,6 +1539,7 @@ Tell the user which issue keeps happening and propose a code fix in MythicFrame 
             tabMode,
             bringTabToFront,
             chatSessionMode,
+            mode,
             tabSessionId,
             projectId,
             source,
@@ -2089,7 +2114,7 @@ Tell the user which issue keeps happening and propose a code fix in MythicFrame 
 
   public async handleOpenFolderRequest(_req: http.IncomingMessage, res: http.ServerResponse) {
     try {
-      const folderPath = path.join(process.cwd(), 'outputs', 'bei');
+      const folderPath = path.join(this.projectDir || process.cwd(), 'outputs', 'bei');
       if (!fs.existsSync(folderPath)) {
         fs.mkdirSync(folderPath, { recursive: true });
       }
