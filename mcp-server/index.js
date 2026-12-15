@@ -1226,7 +1226,6 @@ import path2 from "path";
 // src/mcp/beiClient.ts
 import fs from "fs";
 import path from "path";
-import os from "os";
 import { spawn } from "child_process";
 import http from "http";
 var BRIDGE_PORT = Number(process.env.BEI_PORT) || 58925;
@@ -1573,25 +1572,6 @@ function postJson(url, body, timeoutMs) {
     req.end(data);
   });
 }
-async function waitForDownloadedImage(sinceMs, waitMs) {
-  const dir = path.join(os.homedir(), "Downloads");
-  const deadline = Date.now() + waitMs;
-  while (true) {
-    try {
-      if (fs.existsSync(dir)) {
-        const hits = fs.readdirSync(dir).filter((f) => /Gemini_Generated_Image/i.test(f) && /\.(jpe?g|png)$/i.test(f)).map((f) => {
-          const p = path.join(dir, f);
-          const st = fs.statSync(p);
-          return { p, m: st.mtimeMs, size: st.size };
-        }).filter((f) => f.m >= sinceMs && f.size > 200 * 1024).sort((a, b) => b.m - a.m);
-        if (hits.length) return hits[0].p;
-      }
-    } catch {
-    }
-    if (Date.now() >= deadline) return null;
-    await new Promise((r) => setTimeout(r, 5e3));
-  }
-}
 async function generateWithBEI(options) {
   const {
     prompt,
@@ -1608,7 +1588,6 @@ async function generateWithBEI(options) {
     chatSessionMode = "same_chat",
     mode = "image"
   } = options;
-  const animated = mode === "gif" || mode === "animate";
   let projectId = options.projectId;
   let proEmails;
   try {
@@ -1654,7 +1633,6 @@ async function generateWithBEI(options) {
     proEmails
   };
   let result = null;
-  const dispatchedAt = Date.now();
   try {
     const response = await postJson(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/generate`, payload, (timeoutSeconds + 120) * 1e3);
     if (response.status < 200 || response.status >= 300) {
@@ -1671,18 +1649,9 @@ async function generateWithBEI(options) {
     }
   } catch (err) {
     console.warn(`[MythicFrame BEI] Generation error: ${err.message}`);
-    const recovered = quality !== "standard" ? await waitForDownloadedImage(dispatchedAt, 12e4) : null;
-    if (!recovered) {
-      throw new Error(`BEI generation failed: ${err.message || err}`);
-    }
-    console.warn(`[MythicFrame BEI] Recovered image from Downloads after error: ${recovered}`);
-    const buf = fs.readFileSync(recovered);
-    const mime = /\.png$/i.test(recovered) ? "image/png" : "image/jpeg";
-    result = { success: true, image: `data:${mime};base64,${buf.toString("base64")}`, jobId: void 0, metadata: { recoveredFrom: recovered } };
-    try {
-      fs.unlinkSync(recovered);
-    } catch {
-    }
+    const msg = String(err.message || err);
+    const hint = /timed? ?out|no reply/i.test(msg) ? " The Gemini tab may still finish this image: check the tab before resending, do not resend automatically." : "";
+    throw new Error(`BEI generation failed: ${msg}${hint}`);
   }
   if (!result || !result.image) {
     throw new Error("BEI generation failed to produce a valid image for this job.");
@@ -1701,30 +1670,6 @@ async function generateWithBEI(options) {
   const extension = isGif ? "gif" : isMp4 ? "mp4" : isWebm ? "webm" : isPng ? "png" : isWebp ? "webp" : "jpg";
   const fileName = `bei_${Date.now()}_${Math.random().toString(36).substring(2, 6)}.${extension}`;
   const filePath = path.join(outDir, fileName);
-  if (!animated && !isGif && !isMp4 && buffer.length < 500 * 1024 && quality !== "standard") {
-    try {
-      const downloadsDir = path.join(os.homedir(), "Downloads");
-      if (fs.existsSync(downloadsDir)) {
-        const files = fs.readdirSync(downloadsDir).filter((f) => /Gemini_Generated_Image/i.test(f) && /\.(jpe?g|png)$/i.test(f)).map((f) => {
-          const fullPath = path.join(downloadsDir, f);
-          const stat = fs.statSync(fullPath);
-          return { fullPath, mtimeMs: stat.mtimeMs, size: stat.size };
-        }).filter((f) => Date.now() - f.mtimeMs < 9e4 && f.size > 700 * 1024).sort((a, b) => b.mtimeMs - a.mtimeMs);
-        if (files.length > 0) {
-          const masterFile = files[0];
-          const masterBuffer = fs.readFileSync(masterFile.fullPath);
-          buffer = masterBuffer;
-          result.image = `data:image/jpeg;base64,${masterBuffer.toString("base64")}`;
-          try {
-            fs.unlinkSync(masterFile.fullPath);
-          } catch (e) {
-          }
-        }
-      }
-    } catch (err) {
-      console.warn("[MythicFrame BEI] Downloads safety check notice:", err);
-    }
-  }
   fs.writeFileSync(filePath, buffer);
   return {
     success: true,

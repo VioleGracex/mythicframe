@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.7.4] — 2026-12-15 *(BEI Extension v1.6.10)*
+
+### Fixed
+- **One request generating the same image in 3 tabs**: a slow job (often an edit with an attached image) was stopped and resent in the same tab after 150s, then rerouted to another account, then dropped by the bridge while still rendering, so the caller resent it. Now: one attempt per job, the content script keeps waiting while Gemini is generating, stuck/timed-out jobs are no longer rerouted, and the bridge runs each job to its full time limit instead of a 3-minute silence cut-off.
+- **Saved images belonging to another job**: removed both MCP fallbacks that took the newest `Gemini_Generated_Image` file from Downloads, and a Chrome download is only matched to a full-size capture when exactly one capture is waiting. Timeout errors tell the caller not to resend.
+- **Quota limits blocking working accounts for hours**: Gemini's reset time is now read from the reply ("in 3 hours", "at 4:30 PM", "16:45", "tomorrow", "Dec 16", Russian forms) and always wins. Without one, the guess is 30 min (doubling to max 3h on re-hit) instead of 3h+, old stored guesses are capped on load, a requested account with a guessed limit gets a probe job, and any successful image clears the account's limit.
+- Rerouted jobs keep their `mode` (GIF stays GIF).
+
+---
+
 ## [1.7.1] — 2026-12-10 *(BEI Extension v1.6.7)*
 
 ### Fixed

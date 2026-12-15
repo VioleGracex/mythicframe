@@ -1022,8 +1022,9 @@ export class BEIBridgeServer {
           job.hardDeadline = now + budgetMs + 180000; // budget + 3 min grace for 2K capture
           delayMs = budgetMs;
         } else {
-          // Activity heartbeat: extend for up to 3 min of inactivity, never past the hard deadline.
-          delayMs = Math.min(180000, Math.max(5000, (job.hardDeadline || now + budgetMs) - now));
+          // Activity heartbeat: run to the hard deadline (budget + grace). A 3-min silence cut-off
+          // dropped slow edit jobs that were still rendering.
+          delayMs = Math.max(5000, (job.hardDeadline || now + budgetMs) - now);
         }
         clearTimeout(job.timeoutTimer);
         job.timeoutTimer = setTimeout(() => {

@@ -56,7 +56,10 @@ const slotFailures = new Map(); // limitKey -> number[] (timestamps)
 const UNHEALTHY_WINDOW_MS = 30 * 60 * 1000;
 const UNHEALTHY_THRESHOLD = 2;
 const UNHEALTHY_FAILURE_RE = /Generation stuck with no output|Prompt not found in the chat after tab reload|completed response with text instead of an image|timed out/i;
-const LIMIT_DEFAULT_MS = 3 * 3600000;
+// Used only when Gemini's reply gives no reset time. Kept short: a guessed limit is rechecked
+// (the account gets a probe job) instead of blocking a working account for hours.
+const LIMIT_DEFAULT_MS = 30 * 60000;
+const LIMIT_GUESS_MAX_MS = 3 * 3600000;
 const LIMIT_TRANSIENT_MS = 10 * 60000;
 const LIMIT_MAX_MS = 12 * 3600000;
 const LIMIT_REHIT_WINDOW_MS = 10 * 60000;
@@ -74,7 +77,11 @@ try {
   chrome.storage.local.get(['mythicAccountLimits'], (res) => {
     if (res && Array.isArray(res.mythicAccountLimits)) {
       for (const [k, v] of res.mythicAccountLimits) {
-        if (v && v.until && Date.now() - v.until < 24 * 3600000 && !accountLimits.has(k)) accountLimits.set(k, v);
+        if (v && v.until && Date.now() - v.until < 24 * 3600000 && !accountLimits.has(k)) {
+          // Older builds stored a 3h+ guess: cap guessed limits to the current default.
+          if (!v.parsed && v.at && v.until > v.at + LIMIT_DEFAULT_MS) v.until = v.at + LIMIT_DEFAULT_MS;
+          accountLimits.set(k, v);
+        }
       }
     }
   });
@@ -82,24 +89,36 @@ try {
 
 /** Reads a reset time out of Gemini's limit text ("resets in 2 hours", "at 4:30 PM"). Returns ms from now, or null. */
 function parseLimitReset(text, now = Date.now()) {
-  const t = String(text || '').toLowerCase();
-  let m = t.match(/in\s+(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m)\b/);
+  const full = String(text || '').toLowerCase();
+  // Read the part that talks about the reset so unrelated numbers in the reply don't match.
+  const at = full.search(/reset|after|available again|try again|сброс|через/);
+  const t = at >= 0 ? full.slice(at) : full;
+  let m = t.match(/(?:in|через)\s+(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|час\S*|minutes?|mins?|m|мин\S*)(?![a-zа-я])/);
   if (m) {
     const n = parseFloat(m[1]);
-    const ms = /^h/.test(m[2]) ? n * 3600000 : n * 60000;
+    const ms = /^(h|ч)/.test(m[2]) ? n * 3600000 : n * 60000;
     if (ms > 0 && ms <= LIMIT_MAX_MS * 2) return ms;
   }
-  m = t.match(/at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/);
+  const MONTHS = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+  const dm = t.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})\b/);
+  m = t.match(/(\d{1,2}):(\d{2})\s*(am|pm)?/) || t.match(/\bat\s+(\d{1,2})()\s*(am|pm)\b/);
   if (m) {
     let h = parseInt(m[1], 10);
     const min = parseInt(m[2] || '0', 10);
     if (m[3] === 'pm' && h < 12) h += 12;
     if (m[3] === 'am' && h === 12) h = 0;
-    if (h < 24 && min < 60 && (m[2] || m[3])) {
+    if (h < 24 && min < 60) {
       const d = new Date(now);
       d.setHours(h, min, 0, 0);
-      if (d.getTime() <= now) d.setDate(d.getDate() + 1);
-      return d.getTime() - now;
+      if (dm) {
+        d.setMonth(MONTHS.indexOf(dm[1]), parseInt(dm[2], 10));
+        if (d.getTime() <= now) d.setFullYear(d.getFullYear() + 1);
+      } else {
+        if (/tomorrow|завтра/.test(t)) d.setDate(d.getDate() + 1);
+        if (d.getTime() <= now) d.setDate(d.getDate() + 1);
+      }
+      const ms = d.getTime() - now;
+      if (ms > 0 && ms <= 8 * 24 * 3600000) return ms;
     }
   }
   return null;
@@ -128,19 +147,38 @@ function markSlotExhausted(target, slot, info = {}) {
   const parsed = kind === 'hard' ? parseLimitReset(info.text, now) : null;
   if (parsed) {
     durationMs = parsed;
-  } else if (kind === 'hard' && prev && prev.until <= now && now - prev.until < LIMIT_REHIT_WINDOW_MS) {
-    durationMs = Math.min(LIMIT_MAX_MS, Math.max(LIMIT_DEFAULT_MS, (prev.durationMs || LIMIT_DEFAULT_MS) * 2));
+  } else if (kind === 'hard' && prev && !prev.parsed && prev.until <= now && now - prev.until < LIMIT_REHIT_WINDOW_MS) {
+    // A probe after a guessed cooldown hit the limit again: wait longer next time (max 3h).
+    durationMs = Math.min(LIMIT_GUESS_MAX_MS, Math.max(LIMIT_DEFAULT_MS, (prev.durationMs || LIMIT_DEFAULT_MS) * 2));
   }
-  if (prev && prev.until > now && prev.until > now + durationMs) durationMs = prev.until - now; // never shorten
+  // Gemini's own reset time wins; only a guess is never allowed to shorten an active limit.
+  if (!parsed && prev && prev.until > now && prev.until > now + durationMs) durationMs = prev.until - now;
   const email = target === 'gemini' ? (knownGoogleAccounts.get(slot)?.email || '') : '';
-  const entry = { until: now + durationMs, durationMs, kind, text: String(info.text || '').slice(0, 200), slot, email, at: now };
+  const entry = { until: now + durationMs, durationMs, kind, parsed: Boolean(parsed), text: String(info.text || '').slice(0, 200), slot, email, at: now };
   accountLimits.set(key, entry);
   persistAccountLimits();
-  emitAuditLog('ACCOUNT_LIMIT', `${target} slot ${slot} (${maskEmail(email) || 'unknown account'}) hit its ${kind === 'hard' ? 'image limit' : 'rate limit'}; skipped for ${formatDuration(durationMs)}${parsed ? ' (reset time from Gemini)' : ''}`, {
+  emitAuditLog('ACCOUNT_LIMIT', `${target} slot ${slot} (${maskEmail(email) || 'unknown account'}) hit its ${kind === 'hard' ? 'image limit' : 'rate limit'}; skipped for ${formatDuration(durationMs)}${parsed ? ' (reset time from Gemini)' : ' (no reset time in reply; guessed, will recheck)'}`, {
     target, accountSlot: slot, email: maskEmail(email)
   });
   pushTabsList();
   return entry;
+}
+
+/** The account produced an image: drop its active limit (it was wrong or has reset). */
+function clearLimitOnSuccess(target, slot) {
+  const key = limitKey(target, slot);
+  const e = accountLimits.get(key);
+  if (!e || e.until <= Date.now()) return;
+  accountLimits.set(key, { ...e, until: Date.now() - 1 });
+  persistAccountLimits();
+  emitAuditLog('ACCOUNT_LIMIT_CLEARED', `${target} slot ${slot} (${maskEmail(e.email) || 'unknown account'}) generated an image; limit cleared`, { target, accountSlot: slot });
+  pushTabsList();
+}
+
+/** True when the limit on this slot is only a guess (no reset time from Gemini). */
+function isSlotLimitGuessed(target, slot) {
+  const e = accountLimits.get(limitKey(target, slot));
+  return Boolean(e && e.until > Date.now() && !e.parsed);
 }
 
 /** Timestamp until which the account on this slot is limited, or 0. */
@@ -181,7 +219,7 @@ function buildRerouteJob(job, jobId, slot) {
     jobId, target: job.target, prompt: job.prompt, fullPrompt: job.fullPrompt, aspectRatio: job.aspectRatio,
     modelQuality: job.modelQuality, accountSlot: slot, timeoutSeconds: job.timeoutSeconds, images: job.images || [],
     tabMode: job.tabMode, bringTabToFront: job.bringTabToFront, chatSessionMode: job.chatSessionMode || 'new_chat',
-    tabSessionId: job.tabSessionId, quality: job.quality, dispatchMode: job.dispatchMode, projectId: job.projectId || 'default',
+    tabSessionId: job.tabSessionId, quality: job.quality, dispatchMode: job.dispatchMode, mode: job.mode || 'image', projectId: job.projectId || 'default',
     source: job.source, receivedAt: job.receivedAt || Date.now(), deadline: Date.now() + 30 * 60 * 1000, limitRerouted: true
   };
 }
@@ -2796,7 +2834,13 @@ async function handleBridgeCommand(msg) {
         routeReason = `requested slot ${parsedSlot} (${maskEmail(acc.email)})`;
       }
     }
-    if (pinnedByEmail && target === 'gemini' && isSlotExhausted('gemini', parsedSlot)) {
+    if (pinnedByEmail && target === 'gemini' && isSlotExhausted('gemini', parsedSlot) && isSlotLimitGuessed('gemini', parsedSlot)) {
+      // The limit is only our guess: the caller asked for this account, so try it. Success clears
+      // the limit; a real limit reply re-marks it with Gemini's reset time.
+      emitAuditLog('ACCOUNT_LIMIT_PROBE', `Job ${jobId}: requested account on slot ${parsedSlot} has a guessed limit; trying it anyway`, {
+        jobId, target, accountSlot: parsedSlot, email: maskEmail(knownGoogleAccounts.get(parsedSlot)?.email)
+      });
+    } else if (pinnedByEmail && target === 'gemini' && isSlotExhausted('gemini', parsedSlot)) {
       const until = getSlotLimitUntil('gemini', parsedSlot);
       emitAuditLog('ACCOUNT_SKIPPED_LIMIT', `Job ${jobId}: requested account on slot ${parsedSlot} is at its limit (resets in ${formatDuration(until - Date.now())}); using the next best account`, {
         jobId, target, accountSlot: parsedSlot, email: maskEmail(knownGoogleAccounts.get(parsedSlot)?.email)
@@ -3119,7 +3163,9 @@ async function fetchExactUrlAsBase64(url) {
 // Capture Gemini's native full-size (2K) download when a capture is armed.
 if (typeof chrome !== 'undefined' && chrome.downloads && chrome.downloads.onCreated) {
   chrome.downloads.onCreated.addListener(async (item) => {
-    if (pendingFullSizeCaptures.size === 0) return;
+    // A download carries no tab id: only match it when exactly one capture is waiting,
+    // otherwise one job could receive another tab's image.
+    if (pendingFullSizeCaptures.size !== 1) return;
     const first = pendingFullSizeCaptures.entries().next().value;
     if (!first) return;
     const [jobId, pending] = first;
@@ -3249,7 +3295,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     let { jobId, image, target, metadata } = message.data;
     // Ends the job, records a good result for this tab's chat, and starts the tab's next job.
     const job = finishJob(jobId, 'success');
-    if (job && job.target) clearSlotFailures(job.target, job.accountSlot ?? 0);
+    if (job && job.target) {
+      clearSlotFailures(job.target, job.accountSlot ?? 0);
+      clearLimitOnSuccess(job.target, job.accountSlot ?? 0);
+    }
     if (!job) {
       // Second delivery for a job that already completed (or was cancelled): never forward it.
       console.log(`[MythicFrame BEI] Ignoring duplicate GENERATION_COMPLETED for ${jobId} (${metadata?.retrievalMethod || 'unknown'}).`);
@@ -3409,7 +3458,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!rateLimited && job && job.target === 'gemini' && UNHEALTHY_FAILURE_RE.test(error || '')) {
       const slot = job.accountSlot ?? 0;
       const fails = recordSlotFailure('gemini', slot);
-      if (!job.limitRerouted) {
+      // Never reroute a slow/stuck generation: the first tab may still finish, so a reroute
+      // only made the same image again in another tab.
+      const maybeStillRunning = /stuck with no output|timed? ?out/i.test(error || '');
+      if (!job.limitRerouted && !maybeStillRunning) {
         const choice = chooseGeminiAccount(slot, job.dispatchMode, slot);
         if (choice) {
           emitAuditLog('JOB_REROUTED_FAILURE', `Job ${jobId}: slot ${slot} failed (${String(error).slice(0, 80)}); retrying on slot ${choice.slot} (${choice.reason})`, {

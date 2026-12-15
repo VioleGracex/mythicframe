@@ -2358,8 +2358,9 @@
         const isTimedOut = elapsed > timeoutMs;
 
         if (isTimedOut || isStalledNoOutput) {
-          // If Gemini is still actively generating and within a 20s grace period of timeout, wait briefly
-          if (isActivelyGenerating && elapsed < timeoutMs + 20000 && !isStalledNoOutput) {
+          // Gemini is still working: keep waiting. The server's own deadline cancels the job if it never
+          // finishes. Stopping here and resending made duplicate images (edits often take > 150s).
+          if (isActivelyGenerating && !isStalledNoOutput) {
             return;
           }
 
@@ -2391,7 +2392,9 @@
 
           // AUTO-STOP & RETRY MECHANISM:
           // When stuck with no output or timeout, automatically stop response and retry in a clean composer
-          if (retryCount < 1) {
+          // Disabled: resending the same prompt in this tab doubled the generation while the first one
+          // could still finish. One attempt per job; failure goes back to the caller.
+          if (false && retryCount < 1) {
             console.warn(`[MythicFrame BEI] Generation stuck with no output (${Math.round(elapsed / 1000)}s). Stopping response and auto-retrying...`);
             clearInterval(checkInterval);
             if (window.__MYTHIC_BEI_ACTIVE_INTERVAL__ === checkInterval) {
