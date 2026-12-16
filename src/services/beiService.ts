@@ -604,7 +604,7 @@ export const generateWithBEI = async (
       target: config.target,
       prompt: assembled.imagePromptDirective,
       fullPrompt: assembled.fullPrompt,
-      aspectRatio: params.aspectRatio || '16:9',
+      aspectRatio: params.aspectRatio || '1:1',
       accountSlot: currentSlot,
       timeoutSeconds: config.timeoutSeconds || 150,
       tabMode: config.tabMode || 'new_window_group',

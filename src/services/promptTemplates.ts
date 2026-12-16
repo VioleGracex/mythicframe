@@ -27,6 +27,34 @@ import { ART_STYLES } from "../constants/artStyles.js";
  * Resolves an art style identifier, partial name, project name, or raw prompt snippet
  * into a rich, high-fidelity prompt snippet for image generation models.
  */
+const KEY_COLOR_NAMES: Record<string, string> = {
+  '#FFFFFF': 'WHITE', '#000000': 'BLACK', '#00FF00': 'GREEN', '#FF00FF': 'MAGENTA',
+  '#0000FF': 'BLUE', '#FF0000': 'RED', '#00FFFF': 'CYAN', '#FFFF00': 'YELLOW', '#808080': 'GREY',
+};
+
+/** "WHITE (#FFFFFF)" for known key colors, otherwise just the hex. */
+export const describeKeyColor = (hex?: string): string => {
+  const key = (hex || '#FFFFFF').toUpperCase();
+  return KEY_COLOR_NAMES[key] ? `${KEY_COLOR_NAMES[key]} (${key})` : key;
+};
+
+/** Key color used for background removal: white for 'transparent', the chosen key for 'transparent_neo'. */
+const transparentKey = (bgConfig: BackgroundConfig): string =>
+  bgConfig.mode === 'transparent' ? '#FFFFFF' : (bgConfig.keyColor || '#FFFFFF');
+
+/** One-line flat key-color background instruction for cutout modes. */
+const flatKeyBackgroundLine = (bgConfig: BackgroundConfig): string =>
+  `Render the subject on a perfectly flat solid ${describeKeyColor(transparentKey(bgConfig))} background: no texture, gradient, shadow or environment.\n`;
+
+/** Short negatives shared by every image mode. */
+export const NO_TEXT_NEGATIVE = `AVOID: text, labels, watermarks, signatures, logos, UI elements, speech bubbles.\n`;
+export const ANATOMY_NEGATIVE = `ANATOMY: no extra, missing or merged limbs, fingers or heads.\n`;
+
+const undeadAnatomyLine = (prompt: string): string =>
+  /\b(undead|skeleton|skeletal|skull|lich)\b/i.test(prompt || '')
+    ? `UNDEAD ANATOMY: keep the skull intact with the lower jaw attached, and the head in proportion to the body.\n`
+    : '';
+
 /**
  * "GAME CONTEXT: Setting. Tone.\n", skipping empty parts; "" when there is no context at all
  * (avoids prompts containing "GAME CONTEXT: . .").
@@ -66,7 +94,7 @@ export const resolveArtStyleSnippet = (
     return raw.startsWith(',') ? raw : `, ${raw}`;
   }
 
-  // 2. Project Name match (e.g. "Kingdoms Divided", "kingdoms divided art style", "kingdoms diveded")
+  // 2. Project Name match (e.g. "<project name>" or "<project name> art style")
   if (projectName) {
     const projLower = projectName.toLowerCase();
     if (lower === projLower || lower.includes(projLower) || projLower.includes(lower)) {
@@ -76,12 +104,6 @@ export const resolveArtStyleSnippet = (
     }
   }
 
-  // Also catch "kingdoms divided" explicitly
-  if (lower.includes('kingdoms divided') || lower.includes('kingdoms diveded')) {
-    const kdStyle = ART_STYLES.find(s => s.id === 'kingdoms_divided_char');
-    if (kdStyle?.promptSnippet) return kdStyle.promptSnippet;
-    if (activeArtStyle?.promptSnippet) return activeArtStyle.promptSnippet;
-  }
 
   // 3. Search ART_STYLES catalog and customStyles
   const allStyles: ArtStyle[] = [...(customStyles || []), ...ART_STYLES];
@@ -126,35 +148,35 @@ export const getShotDistanceFramingDirective = (framing: CameraFraming | string)
   const norm = normalizeFramingId(framing);
   switch (norm) {
     case 'extreme_close_up':
-      return `\n[CRITICAL OVERRIDE - FRAMING]: EXTREME CLOSE-UP (ECU). Extreme close-up shot: Focus intensely on a tiny facial detail, such as an eye, lips, or another specific feature. The detail fills the entire frame. No full face or body visible. This framing directive supersedes all others.\n`;
+      return `\nFRAMING: EXTREME CLOSE-UP (ECU). Extreme close-up shot: Focus intensely on a tiny facial detail, such as an eye, lips, or another specific feature. The detail fills the entire frame. No full face or body visible.\n`;
     case 'big_close_up':
-      return `\n[CRITICAL OVERRIDE - FRAMING]: BIG CLOSE-UP (BCU). Big close-up shot: Crop tightly to the character's entire face, from forehead to chin, with very little surrounding space. The face completely dominates the frame. No shoulders or torso visible. This framing directive supersedes all others.\n`;
+      return `\nFRAMING: BIG CLOSE-UP (BCU). Big close-up shot: Crop tightly to the character's entire face, from forehead to chin, with very little surrounding space. The face completely dominates the frame. No shoulders or torso visible.\n`;
     case 'close_up':
-      return `\n[CRITICAL OVERRIDE - FRAMING]: CLOSE-UP (CU). Close-up portrait: Character's head and face dominate the image; shoulders may be partially visible. Top of hair may touch the top frame edge. No lower torso or legs. This framing directive supersedes all others.\n`;
+      return `\nFRAMING: CLOSE-UP (CU). Close-up portrait: Character's head and face dominate the image; shoulders may be partially visible. Top of hair may touch the top frame edge. No lower torso or legs.\n`;
     case 'medium_close_up':
-      return `\n[CRITICAL OVERRIDE - FRAMING]: MEDIUM CLOSE-UP (MCU). Medium close-up portrait: Head and shoulders shot, typically cropped around the upper chest. Focus is on facial expressions and shoulder attire. This framing directive supersedes all others.\n`;
+      return `\nFRAMING: MEDIUM CLOSE-UP (MCU). Medium close-up portrait: Head and shoulders shot, typically cropped around the upper chest. Focus is on facial expressions and shoulder attire.\n`;
     case 'bust_shot':
-      return `\n[CRITICAL OVERRIDE - FRAMING]: BUST SHOT (BUST). Bust shot: Head, shoulders, and upper torso, usually ending around the chest. Arms cropped at mid-bicep. Lower torso, waist, and legs must NOT be visible. This framing directive supersedes all others.\n`;
+      return `\nFRAMING: BUST SHOT (BUST). Bust shot: Head, shoulders, and upper torso, usually ending around the chest. Arms cropped at mid-bicep. Lower torso, waist, and legs must NOT be visible.\n`;
     case 'medium_shot':
-      return `\n[CRITICAL OVERRIDE - FRAMING]: MEDIUM SHOT (MS). Medium shot / Waist-up portrait: Crop strictly from head to waist. Hands and waist-level props can be visible. Legs, knees, and feet must NOT be visible under any circumstance. Upper body fills 60-80% of the vertical frame. This framing directive supersedes all others.\n`;
+      return `\nFRAMING: MEDIUM SHOT (MS). Medium shot / Waist-up portrait: Crop strictly from head to waist. Hands and waist-level props can be visible. Legs, knees, and feet must NOT be visible under any circumstance. Upper body fills 60-80% of the vertical frame.\n`;
     case 'medium_long_shot':
-      return `\n[CRITICAL OVERRIDE - FRAMING]: MEDIUM-LONG SHOT (MLS). Medium-long shot: Crop from head to mid-thigh. Shows more clothing, posture, and body language while retaining facial clarity. Knees and feet are cropped out. This framing directive supersedes all others.\n`;
+      return `\nFRAMING: MEDIUM-LONG SHOT (MLS). Medium-long shot: Crop from head to mid-thigh. Shows more clothing, posture, and body language while retaining facial clarity. Knees and feet are cropped out.\n`;
     case 'three_quarter_shot':
-      return `\n[CRITICAL OVERRIDE - FRAMING]: THREE-QUARTER SHOT (3/4). Three-quarter shot: Crop from head to knees or lower legs. Shows almost the full body including posture and weapons, with feet cropped off. This framing directive supersedes all others.\n`;
+      return `\nFRAMING: THREE-QUARTER SHOT (3/4). Three-quarter shot: Crop from head to knees or lower legs. Shows almost the full body including posture and weapons, with feet cropped off.\n`;
     case 'american_shot':
-      return `\n[CRITICAL OVERRIDE - FRAMING]: AMERICAN SHOT (AS). American shot (Cowboy shot): Crop from head to mid-thigh, traditionally composed to clearly feature holstered weapons, belts, and confident posture. This framing directive supersedes all others.\n`;
+      return `\nFRAMING: AMERICAN SHOT (AS). American shot (Cowboy shot): Crop from head to mid-thigh, traditionally composed to clearly feature holstered weapons, belts, and confident posture.\n`;
     case 'full_shot':
-      return `\n[CRITICAL OVERRIDE - FRAMING]: FULL SHOT (FS). Full shot / Head-to-toe: The entire character from the top of the head to the bottom of the feet MUST be fully visible, filling most of the vertical frame. Do NOT cut off feet or head. This framing directive supersedes all others.\n`;
+      return `\nFRAMING: FULL SHOT (FS). Full shot / Head-to-toe: The entire character from the top of the head to the bottom of the feet MUST be fully visible, filling most of the vertical frame. Do NOT cut off feet or head.\n`;
     case 'long_shot':
-      return `\n[CRITICAL OVERRIDE - FRAMING]: LONG SHOT (LS). Long shot: The entire character appears smaller in the frame with generous surrounding space and visible environment around them. Full body visible from head to toe. This framing directive supersedes all others.\n`;
+      return `\nFRAMING: LONG SHOT (LS). Long shot: The entire character appears smaller in the frame with generous surrounding space and visible environment around them. Full body visible from head to toe.\n`;
     case 'extreme_long_shot':
-      return `\n[CRITICAL OVERRIDE - FRAMING]: EXTREME LONG SHOT (ELS). Extreme long shot: Character occupies a small part of the image; the vast surrounding environment dominates the composition. Character is small but recognizable. This framing directive supersedes all others.\n`;
+      return `\nFRAMING: EXTREME LONG SHOT (ELS). Extreme long shot: Character occupies a small part of the image; the vast surrounding environment dominates the composition. Character is small but recognizable.\n`;
     case 'very_wide_shot':
-      return `\n[CRITICAL OVERRIDE - FRAMING]: VERY WIDE SHOT (VWS). Very wide shot: Character is shown at a distance within a broad, expansive setting; used for establishing vast scale and environmental grandeur. This framing directive supersedes all others.\n`;
+      return `\nFRAMING: VERY WIDE SHOT (VWS). Very wide shot: Character is shown at a distance within a broad, expansive setting; used for establishing vast scale and environmental grandeur.\n`;
     case 'seated_desk':
-      return `\n[FRAMING & SPATIAL STAGING]: PULL-BACK WIDE MEDIUM SHOT. The character is sitting in a chair BEHIND a large wooden desk. The desk is placed horizontally across the foreground, between the character and the camera. The character's upper body and hands are visible behind the desk surface. The desk surface is clearly shown with parchment maps, books, and items on it. Camera is pulled back at a comfortable distance showing the room environment and desk in full context.\n`;
+      return `\n[FRAMING & SPATIAL STAGING]: PULL-BACK WIDE MEDIUM SHOT. The character is sitting in a chair BEHIND a large wooden desk. The desk is placed horizontally across the foreground, between the character and the camera. The character's upper body and hands are visible behind the desk surface. The desk surface is clearly shown with items that suit the character and setting. Camera is pulled back at a comfortable distance showing the room environment and desk in full context.\n`;
     default:
-      return `\n[CRITICAL OVERRIDE - FRAMING]: FULL SHOT (FS). You MUST show the entire character from head to toe. This instruction supersedes any other framing instructions.\n`;
+      return `\nFRAMING: FULL SHOT (FS). You MUST show the entire character from head to toe.\n`;
   }
 };
 
@@ -330,7 +352,8 @@ export const buildUIReimaginePrompt = (
   fullPrompt += `\nTECHNICAL QUALITY SPECS:\n`;
   fullPrompt += `- NO GLOW/BLOOM ARTIFACTS: UI elements must be crisp and sharp.\n`;
   fullPrompt += `- LEGIBILITY: HUD components must contrast strongly with the art behind them.\n`;
-  fullPrompt += `- CONSISTENCY: Ensure all elements share the same material and lighting source.`;
+  fullPrompt += `- CONSISTENCY: Ensure all elements share the same material and lighting source.\n`;
+  fullPrompt += `AVOID: watermarks, signatures, and placeholder or garbled text.`;
   
   return fullPrompt;
 };
@@ -377,13 +400,11 @@ export const buildClothesPrompt = (
     fullPrompt += `[VISUAL INTEGRITY]: PRESERVE ALL CHARACTER FEATURES. Maintain skin color, facial structure, and hair identity exactly as seen in references.\n`;
   }
   
-  fullPrompt += `[STRICT STYLE RULE]: Adhere strictly to the illustrative/game-art style provided.\n`;
-  fullPrompt += `[STRICT NEGATIVE CONSTRAINT]: NO TEXT. NO labels. NO watermarks. NO signatures. NO UI elements. NO speech bubbles.\n`;
+  fullPrompt += `Match the provided game-art style.\n`;
+  fullPrompt += NO_TEXT_NEGATIVE;
+  if (clothesParams?.renderMode !== 'asset') fullPrompt += ANATOMY_NEGATIVE;
   fullPrompt += `SUBJECT: ${prompt}\n`;
-
-  if (prompt.toLowerCase().includes('undead') || prompt.toLowerCase().includes('skeleton') || prompt.toLowerCase().includes('skull')) {
-    fullPrompt += `\n[CRITICAL UNDEAD ANATOMY]: If the character is undead or skeletal, you MUST keep the skull structurally sound with the LOWER JAW INTACT AND ATTACHED. Do not render missing lower jaws. Ensure the head is PROPORTIONATE to the body width, do not make the head excessively large.\n`;
-  }
+  fullPrompt += undeadAnatomyLine(prompt);
   
   if (clothesParams) {
     fullPrompt += `LAYOUT: ${clothesParams.layout === 'spread' ? 'Multi-view orthographic fashion sheet (Front/Back/Detail).' : 'Single, centered view.'}\n`;
@@ -406,12 +427,7 @@ export const buildClothesPrompt = (
   }
 
   if (bgConfig.mode === "transparent" || bgConfig.mode === "transparent_neo") {
-    const key = bgConfig.mode === "transparent" ? "#FFFFFF" : (bgConfig.keyColor || "#FFFFFF");
-    const colorName = key === "#000000" ? "BLACK" : key === "#FFFFFF" ? "WHITE" : key === "#00FF00" ? "GREEN" : "MAGENTA";
-    fullPrompt += `\n[STRICT OVERRIDE - BACKGROUND]:\n`;
-    fullPrompt += `- IGNORE all environment descriptions.\n`;
-    fullPrompt += `- Render the subject on a SOLID ${colorName} (${key}) background.\n`;
-    fullPrompt += `- The background MUST be perfectly flat with NO texture, NO shadows, and NO lighting gradients.\n`;
+    fullPrompt += `\nBACKGROUND (overrides any environment in the subject): ` + flatKeyBackgroundLine(bgConfig);
   } else if (bgConfig.mode === "solid") {
     fullPrompt += `\n[MANDATORY]: Render on a FLAT SOLID ${bgConfig.color} background.\n`;
   } else if (bgConfig.mode === "prompt_only") {
@@ -436,10 +452,7 @@ export const buildClothesPrompt = (
 const buildChibiFragment = (config: ChibiConfig): string => {
   if (!config.enabled) return "";
   
-  let fragment = "[STRICT CHIBI AESTHETIC - SUPER DEFORMED STYLE]\n";
-  fragment += "CRITICAL INSTRUCTION: Chibi (super-deformed style) is NOT just a big head on a standard body.\n";
-  fragment += "It is a COMPLETE proportional and stylistic transformation of the whole character.\n";
-  fragment += "DO NOT make the same body as the reference body with a big head. That is a failure.\n\n";
+  let fragment = "CHIBI (SUPER-DEFORMED) STYLE: transform the whole body, not just enlarge the head on a normal body.\n";
   
   // 1. Proportions
   fragment += "1. PROPORTIONS (Most Important):\n";
@@ -488,10 +501,8 @@ const buildChibiFragment = (config: ChibiConfig): string => {
   fragment += "- Respect facial visibility: If the character wears a closed helmet or mask in references, keep it closed and do not add visible eyes or an open face.\n";
 
   // accessories & Secondary Features
-  fragment += "\n[CRITICAL - ACCESSORIES & FEATURES]: You MUST preserve all secondary character features from references, including wings, tails, horns, capes, quivers, weapons, and specialized equipment. Do NOT simplify these away. Render them in a scale-appropriate way for the chibi body, but ensure they are clearly visible and detailed. If the reference has wings, the chibi MUST have wings.\n\n";
-
-  // Mounts & Companions
-  fragment += "[CRITICAL - MOUNTS & COMPANIONS]: If the character is riding a mount (e.g., horse, wolf, dragon) or has an animal companion, the MOUNT/COMPANION MUST ALSO BE RENDERED IN CHIBI STYLE to match the rider. The mount must have a large head, short stubby body and legs, and simplified features (standard anime chibi, not overly cute/moe). DO NOT render a chibi character on a realistically proportioned mount. Both must be fully super-deformed.\n\n";
+  fragment += "\n5. KEEP FEATURES: wings, tails, horns, capes, quivers and weapons from the references stay clearly visible, scaled to the chibi body.\n";
+  fragment += "6. MOUNTS & COMPANIONS: any mount or animal companion is also chibi (large head, short stubby body), never realistic.\n";
 
   return fragment;
 };
@@ -571,19 +582,11 @@ export const buildIllustrationPrompt = (
 
   // In-game screenshots asked for with a HUD/UI keep their UI (user rule, 9 Dec)
   if (/\b(hud|ui|user interface|in-game screenshot|game screenshot|gameplay screenshot)\b/i.test(basePrompt || '')) {
-    fullPrompt += `[GAME SCREENSHOT RULE]: This is a real in-game screenshot. You MUST draw the game HUD / UI overlay exactly as described in the SUBJECT, with its text and icons. NO watermarks. NO signatures.
-`;
+    fullPrompt += `GAME SCREENSHOT: draw the HUD / UI overlay described in the SUBJECT, with its text and icons. No watermarks or signatures.\n`;
   } else {
-    fullPrompt += `[STRICT NEGATIVE CONSTRAINT]: NO TEXT. NO labels. NO watermarks. NO signatures. NO UI elements. NO speech bubbles. The image MUST be pure artwork.\n`;
+    fullPrompt += NO_TEXT_NEGATIVE;
   }
-  
-  if (referenceAssets.length > 0) {
-    if (characterLikely) {
-      fullPrompt += `[STRICT CONSTRAINT]: Maintain exact character features, skin color, and ALL accessories from references (wings, tails, horns, weapons, quivers, capes). If the character in the reference has a closed helmet, mask, or obscured face, you MUST maintain that obscured face. Do NOT force eyes or an open helmet if the reference shows a closed one. Do NOT copy the framing, camera distance, or crop of the reference image; the reference is ONLY for character design, face, costume, and art style. Staging, camera distance, and pose must follow the prompt.\n`;
-    } else {
-      fullPrompt += `[STRICT CONSTRAINT]: Maintain exact visual design, colors, and style from references.\n`;
-    }
-  }
+  if (characterLikely) fullPrompt += ANATOMY_NEGATIVE;
   
   // Use granular config if available, otherwise fallback to simple proportion string
   if (characterLikely) {
@@ -597,7 +600,7 @@ export const buildIllustrationPrompt = (
   const effectiveStyle = resolveArtStyleSnippet(styleSnippet);
   if (effectiveStyle) {
     fullPrompt += `STYLE: ${effectiveStyle.replace(/^,\s*/, '')}\n`;
-    fullPrompt += `(Ensure the style strictly matches the above snippet, do not revert to realism or generic defaults.)\n`;
+    fullPrompt += `(Keep to this style; do not drift toward realism or generic defaults.)\n`;
   } else {
     fullPrompt += `STYLE: Clean, neutral, high-quality digital art without additional stylistic flourishes.\n`;
   }
@@ -626,34 +629,23 @@ export const buildIllustrationPrompt = (
     }
   }
 
+  // One consolidated reference block (per-image notes come from processReferenceNotes).
   if (referenceAssets.length > 0) {
-    fullPrompt += `\nREFERENCE VISUAL CONSISTENCY (CRITICAL):\n`;
-    fullPrompt += `You have been provided with reference images. You MUST strictly adhere to the visual design shown in these references.\n`;
+    fullPrompt += `\nREFERENCES:\n`;
     if (characterLikely) {
-      fullPrompt += `1. IDENTITY: Maintain the exact facial features, hair style, skin color, and body type.\n`;
-      fullPrompt += `2. CLOTHING: Keep the character's outfit EXACTLY as seen in the references. Do not redesign, simplify, or change colors.\n`;
+      fullPrompt += `- Keep the character's face, hair, skin color, body type, outfit and all accessories (wings, tails, horns, weapons, capes) exactly as in the references; do not redesign or recolor.\n`;
+      fullPrompt += `- If the reference shows a closed helmet or mask, keep the face covered.\n`;
     } else {
-      fullPrompt += `1. VISUAL IDENTITY: Maintain the exact design, features, and colors of the subject.\n`;
-      fullPrompt += `2. DETAILS: Keep the subject's specific details EXACTLY as seen in the references. Do not redesign, simplify, or change colors.\n`;
+      fullPrompt += `- Keep the subject's design, details and colors exactly as in the references; do not redesign or recolor.\n`;
     }
-    fullPrompt += `3. STYLE: Use the art style from the references if specified.\n`;
-    fullPrompt += `\nINSTRUCTION FOR POSE & COMPOSITION:\n`;
-    if (characterLikely) {
-      fullPrompt += `Use the references ONLY for character details. \n`;
-    } else {
-      fullPrompt += `Use the references ONLY for subject details. \n`;
-    }
-    fullPrompt += `DO NOT copy the composition, pose, or distance of the references.\n`;
-    fullPrompt += `FOLLOW the SUBJECT description above for current pose and scene.\n`;
+    fullPrompt += `- Use references only for design and style. Pose, framing and camera distance follow the SUBJECT, not the references.\n`;
   }
 
   if (!characterLikely && (mapLikely || magicCircleLikely)) {
     fullPrompt += `\n[STRICT CONSTRAINT]: Focus ONLY on the ${basePrompt}. DO NOT generate any characters, people, or creatures in the scene.\n`;
   }
 
-  if (basePrompt.toLowerCase().includes('undead') || basePrompt.toLowerCase().includes('skeleton') || basePrompt.toLowerCase().includes('skull')) {
-    fullPrompt += `\n[CRITICAL UNDEAD ANATOMY]: If the character is undead or skeletal, you MUST keep the skull structurally sound with the LOWER JAW INTACT AND ATTACHED. Do not render missing lower jaws. Ensure the head is PROPORTIONATE to the body width, do not make the head excessively large.\n`;
-  }
+  fullPrompt += undeadAnatomyLine(basePrompt);
 
   if (safeZone && safeZone.enabled) {
     fullPrompt += `\nCOMPOSITION (IMPORTANT - ZOOM OUT): \n`;
@@ -665,10 +657,7 @@ export const buildIllustrationPrompt = (
 
   fullPrompt += `\nBACKGROUND:\n`;
   if (bgConfig.mode === "transparent" || bgConfig.mode === "transparent_neo") {
-    const key = bgConfig.mode === "transparent" ? "#FFFFFF" : (bgConfig.keyColor || "#FFFFFF");
-    const colorName = key === "#000000" ? "BLACK" : key === "#FFFFFF" ? "WHITE" : key === "#00FF00" ? "GREEN" : "MAGENTA";
-    fullPrompt += `[STRICT OVERRIDE]: IGNORE all other background descriptions. You MUST render the subject on a perfectly FLAT SOLID ${colorName} BACKGROUND (Hex ${key}).\n`;
-    fullPrompt += `Absolutely NO texture, NO depth, and NO environmental details.\n`;
+    fullPrompt += `(Overrides any environment in the subject.) ` + flatKeyBackgroundLine(bgConfig);
   } else if (bgConfig.mode === "solid") {
     if (bgConfig.gradientType === 'linear') {
       fullPrompt += `Use a smooth linear gradient background: ${bgConfig.color} to ${bgConfig.secondaryColor || '#000000'}.\n`;
@@ -714,9 +703,7 @@ export const buildExtractClothesPrompt = (
 ): string => {
   let bgInstruction = "";
   if (bgConfig.mode === 'transparent' || bgConfig.mode === 'transparent_neo') {
-    const key = bgConfig.mode === 'transparent' ? '#FFFFFF' : (bgConfig.keyColor || "#FFFFFF");
-    const colorName = key === "#000000" ? "BLACK" : key === "#FFFFFF" ? "WHITE" : key === "#00FF00" ? "GREEN" : "MAGENTA";
-    bgInstruction = `[MANDATORY]: Render the result on a perfectly FLAT SOLID ${colorName} BACKGROUND (${key}) ONLY. No environmental detail.`;
+    bgInstruction = flatKeyBackgroundLine(bgConfig).trim();
   } else if (bgConfig.mode === 'solid') {
     bgInstruction = `Render the result on a FLAT SOLID BACKGROUND of color ${bgConfig.color}.`;
   } else {
@@ -728,7 +715,7 @@ export const buildExtractClothesPrompt = (
 2. PRESERVE (CRITICAL): ALL CLOTHING PIECES. You MUST keep the shirt, pants, boots, and armor as a complete OUTFIT SET. Do NOT leave just one item; keep the entire layered ensemble exactly as seen.
 3. STRUCTURE: The clothes should retain their 3D shape and volume as if worn by an INVISIBLE GHOST MANNEQUIN.
 4. BACKGROUND: ${bgInstruction}
-Context: ${gameContext.setting || 'High-end gaming asset'}.`;
+${gameContextLine(gameContext, 'Context')}${NO_TEXT_NEGATIVE}`;
 };
 
 export const buildFramePrompt = (
@@ -740,7 +727,8 @@ export const buildFramePrompt = (
     return `TASK: Generate a card frame or UI border.
 SUBJECT: ${prompt}
 ${gameContextLine(gameContext)}STYLE: ${styleSnippet}
-ELEMENTS TO INCLUDE: ${frameElements.join(', ')}.`;
+ELEMENTS TO INCLUDE: ${frameElements.join(', ')}.
+AVOID: watermarks, signatures, and any text not listed in the elements.`;
 };
 
 export const buildBackgroundAssetPrompt = (
@@ -752,7 +740,8 @@ export const buildBackgroundAssetPrompt = (
     return `TASK: Generate a background asset.
 SUBJECT: ${prompt}
 PATTERN TYPE: ${bgPatternType}
-${gameContextLine(gameContext)}STYLE: ${styleSnippet}`;
+${gameContextLine(gameContext)}STYLE: ${styleSnippet}
+${NO_TEXT_NEGATIVE}AVOID: characters or creatures unless the subject asks for them.`;
 };
 
 export const buildBackgroundPrompt = buildBackgroundAssetPrompt;
@@ -768,9 +757,7 @@ ${gameContextLine(gameContext)}NEW BACKGROUND: `;
       else if (bgConfig.gradientType === 'radial') p += `radial gradient from ${bgConfig.color} to ${bgConfig.secondaryColor || '#000000'} at the edges.`;
       else p += `solid color ${bgConfig.color}.`;
     } else if (bgConfig.mode === "transparent" || bgConfig.mode === "transparent_neo") {
-      const key = bgConfig.mode === "transparent" ? "#FFFFFF" : (bgConfig.keyColor || "#FFFFFF");
-      const colorName = key === "#000000" ? "BLACK" : key === "#FFFFFF" ? "WHITE" : key === "#00FF00" ? "GREEN" : "MAGENTA";
-      p += `[MANDATORY] SOLID ${colorName} (${key}) with ZERO texture.`;
+      p += `perfectly flat solid ${describeKeyColor(transparentKey(bgConfig))}, no texture or shadow.`;
     } else if (bgConfig.mode === "none") {
       p += `Empty minimalist or pure white background with NO detail.`;
     } else if (bgConfig.mode === "auto") {
@@ -803,7 +790,8 @@ Respond with ONLY the refined prompt text.`;
 export const buildOutpaintPrompt = (prompt: string, gameContext: GameContext, styleSnippet: string): string => {
     return `TASK: Outpaint / Extend the existing image into a new aspect ratio.
 SUBJECT: ${prompt || 'Continue the existing scene'}
-${gameContextLine(gameContext)}STYLE: ${styleSnippet}`;
+${gameContextLine(gameContext)}STYLE: ${styleSnippet}
+${NO_TEXT_NEGATIVE.trim()}`;
 };
 
 export const buildPixelizePrompt = (style: PixelStyle, customPrompt: string): string => {
@@ -941,7 +929,7 @@ export const buildMapGridPrompt = (
     fullPrompt += `\nBACKGROUND: Outside the map boundaries, use a perfectly flat solid white (#FFFFFF) background with no texture or shadow, so it can be cut out cleanly.\n`;
   }
 
-  fullPrompt += `\n[FINAL REMINDER]: ONLY generate environment and decorations. ABSOLUTELY NO CHARACTERS OR UI ELEMENTS.`;
+  fullPrompt += `\nONLY environment and decorations: no characters, UI, text, watermarks or signatures.`;
   
   return fullPrompt;
 };
@@ -981,7 +969,8 @@ export const buildAnimationStripPrompt = (
   
   fullPrompt += `Layout: Draw exactly ${stripConfig.frameCount} instances of the character. IMPORTANT: Do NOT force all frames into a single horizontal row if they will become too small or squished. Instead, arrange them in a multi-row grid (like a traditional sprite sheet, e.g., 2 rows of 4 frames) to maintain maximum character size, high resolution, and ${marginText}. Do not include UI, grids, borders, or lines.\n`;
   fullPrompt += `Progression: This is a STRICT frame-by-frame animation sequence! Proceeding from left to right (and top to bottom if multiple rows), EACH of the ${stripConfig.frameCount} frames MUST show a DISTINCT and DIFFERENT step progressing through the action. Frame 1, Frame 2, Frame 3, etc., MUST be completely different poses showing movement. NO REPEATED POSES.\n`;
-  fullPrompt += `Continuity: The character's design, proportions, clothing, and colors must remain identical across all ${stripConfig.frameCount} frames.\n\n`;
+  fullPrompt += `Continuity: The character's design, proportions, clothing, and colors must remain identical across all ${stripConfig.frameCount} frames.\n`;
+  fullPrompt += NO_TEXT_NEGATIVE + ANATOMY_NEGATIVE + `\n`;
 
   // Chibi config
   if (chibiConfig?.enabled) {
@@ -998,8 +987,7 @@ export const buildAnimationStripPrompt = (
   if (bgConfig.mode === 'solid') {
     fullPrompt += `[STRICT OVERRIDE]: Must be on a pure FLAT ${bgConfig.color} background. No textures, no gradients, no environment.\n`;
   } else if (bgConfig.mode === 'transparent' || bgConfig.mode === 'transparent_neo') {
-    const key = bgConfig.mode === 'transparent' ? '#FFFFFF' : (bgConfig.keyColor || '#FFFFFF');
-    fullPrompt += `[STRICT OVERRIDE]: Must be on a perfectly flat solid ${key} background (for background removal). No textures, no gradients, no shadows, no environment.\n`;
+    fullPrompt += flatKeyBackgroundLine(bgConfig);
   } else {
     fullPrompt += `Use a solid white or neutral flat background.\n`;
   }
@@ -1168,7 +1156,7 @@ export const assembleFullMythicPrompt = (params: AssemblePromptParams): Assemble
 
 /**
  * Builds a vision analysis prompt that decomposes a reference image into individual
- * props, equipment, garments, and accessories (matching Lychee Studio Props Extraction node).
+ * props, equipment, garments, and accessories.
  */
 export const buildPropsExtractionPrompt = (
   granularity: 'minimal' | 'standard' | 'detailed' = 'standard',
@@ -1181,7 +1169,7 @@ export const buildPropsExtractionPrompt = (
     detailed: '12 to 16 detailed items (including trim, secondary clasps, straps, and accessories)'
   }[granularity] || '8 to 10 distinct items';
 
-  return `You are an expert game art asset director and 2D/3D concept pipeline analyzer (similar to Lychee Studio Props Extraction).
+  return `You are an expert game art asset director and 2D/3D concept pipeline analyzer.
 Carefully analyze the attached character / reference image and deconstruct it into its individual equipment, clothing, accessory, and weapon assets.
 
 EXTRACTION GUIDELINES:

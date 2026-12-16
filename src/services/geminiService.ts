@@ -682,8 +682,14 @@ export const generateIllustration = async (
 
   let validAspectRatio = aspectRatio;
   const supportedRatios = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'];
-  if (aspectRatio === 'custom' || !supportedRatios.includes(aspectRatio)) {
-     validAspectRatio = '16:9';
+  if (!supportedRatios.includes(aspectRatio)) {
+     // Snap to the closest supported ratio instead of silently forcing 16:9.
+     const m = /^(\d+(?:\.\d+)?)\s*[:x]\s*(\d+(?:\.\d+)?)$/.exec(aspectRatio || '');
+     const target = m ? parseFloat(m[1]) / parseFloat(m[2]) : 1;
+     const ratioValue = (r: string) => { const [w, h] = r.split(':').map(Number); return w / h; };
+     validAspectRatio = supportedRatios.reduce((best, r) =>
+       Math.abs(Math.log(ratioValue(r) / target)) < Math.abs(Math.log(ratioValue(best) / target)) ? r : best, '1:1') as typeof validAspectRatio;
+     console.warn(`[Gemini] Aspect ratio "${aspectRatio}" is not supported; using closest match ${validAspectRatio}.`);
   }
 
   const responseFormat: any = {

@@ -1414,7 +1414,7 @@ Tell the user which issue keeps happening and propose a code fix in MythicFrame 
   public async handleGenerateRequest(req: http.IncomingMessage, res: http.ServerResponse) {
     try {
       const payload = await this.parseRequestBody(req);
-      const { target = 'gemini', prompt, fullPrompt, aspectRatio = '16:9', accountSlot, timeoutSeconds = 120, images = [], tabMode = 'same_window_group', bringTabToFront = false, chatSessionMode = 'same_chat', mode = 'image', tabSessionId, preferredBrowser, browser, preferredEmail, email } = payload;
+      const { target = 'gemini', prompt, fullPrompt, aspectRatio = '1:1', accountSlot, timeoutSeconds = 120, images = [], tabMode = 'same_window_group', bringTabToFront = false, chatSessionMode = 'same_chat', mode = 'image', tabSessionId, preferredBrowser, browser, preferredEmail, email } = payload;
 
       const blockedEmails = this.getBlockedEmails();
       const requestedEmail = preferredEmail || email;

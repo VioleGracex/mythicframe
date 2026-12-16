@@ -4,6 +4,7 @@ import { generateBEIText } from '../../services/beiService';
 import { buildPropsExtractionPrompt } from '../../services/promptTemplates';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { UnifiedGenerationParams } from '../../services/aiProviderService';
+import { GenerationModel } from '../../types';
 
 interface TurnaroundStudioProps {
   engine?: any;
@@ -83,7 +84,7 @@ export default function TurnaroundStudio({ engine, onNavigate }: TurnaroundStudi
   // --------------------------------------------------------------------------
   // TOOL 3: PROP VARIATIONS
   // --------------------------------------------------------------------------
-  const [variationPrompt, setVariationPrompt] = useState<string>('in red nightgown');
+  const [variationPrompt, setVariationPrompt] = useState<string>('');
   const [variationDelta, setVariationDelta] = useState<number>(45); // 0 (Subtle) to 100 (Wild)
   const [variationCount, setVariationCount] = useState<number>(1);
   const [variationResults, setVariationResults] = useState<VariationItem[]>([]);
@@ -181,12 +182,12 @@ export default function TurnaroundStudio({ engine, onNavigate }: TurnaroundStudi
       
       const params: UnifiedGenerationParams = {
         prompt,
-        model: 'imagen-3.0-generate-002',
+        model: engine?.activeModel || GenerationModel.FLASH_3_1,
         size: '1K',
         aspectRatio: '1:1',
         referenceAssets: referenceImage ? [{ id: 'ref', url: referenceImage, roleNote: 'Character Reference' }] : [],
         bgConfig: { mode: 'transparent', color: '#FFFFFF', allowTransparency: true } as any,
-        gameContext: engine?.gameContext || { setting: 'Fantasy', tone: 'Epic' } as any,
+        gameContext: engine?.gameContext || { setting: '', tone: '' } as any,
         signal: new AbortController().signal,
         styleSnippet: engine?.activeArtStyleSnippet || '',
         mode: 'turnaround',
@@ -224,12 +225,12 @@ export default function TurnaroundStudio({ engine, onNavigate }: TurnaroundStudi
       
       const params: UnifiedGenerationParams = {
         prompt,
-        model: 'imagen-3.0-generate-002',
+        model: engine?.activeModel || GenerationModel.FLASH_3_1,
         size: '1K',
         aspectRatio: '1:1',
         referenceAssets: referenceImage ? [{ id: 'ref', url: referenceImage, roleNote: 'Base Character' }] : [],
         bgConfig: { mode: 'transparent', color: '#FFFFFF', allowTransparency: true } as any,
-        gameContext: engine?.gameContext || { setting: 'Fantasy', tone: 'Epic' } as any,
+        gameContext: engine?.gameContext || { setting: '', tone: '' } as any,
         signal: new AbortController().signal,
         styleSnippet: engine?.activeArtStyleSnippet || '',
         mode: 'turnaround',
@@ -255,23 +256,24 @@ export default function TurnaroundStudio({ engine, onNavigate }: TurnaroundStudi
 
   // 3. Generate Prop Variations
   const handleGenerateVariations = async () => {
-    if (!variationPrompt.trim()) return;
+    // Blank = restyle the whole outfit (as the placeholder promises).
+    const direction = variationPrompt.trim() || 'restyle the entire outfit and equipment';
     setIsGenerating(true);
     const variance = getVarianceLabel(variationDelta);
-    setStatusMessage(`Synthesizing ${variationCount} variation(s) (${variance.pill}: "${variationPrompt}")...`);
+    setStatusMessage(`Synthesizing ${variationCount} variation(s) (${variance.pill}: "${direction}")...`);
     try {
-      const prompt = `Variant reimagining of the character equipment/outfit: ${variationPrompt}. Variance mode: ${variance.pill} (${variationDelta}% divergence from source). ${variance.desc}. Flat plain white background.`;
+      const prompt = `Variant reimagining of the character equipment/outfit: ${direction}. Variance mode: ${variance.pill} (${variationDelta}% divergence from source). ${variance.desc}. Flat plain white background.`;
       
       const newItems: VariationItem[] = [];
       for (let i = 0; i < variationCount; i++) {
         const params: UnifiedGenerationParams = {
           prompt,
-          model: 'imagen-3.0-generate-002',
+          model: engine?.activeModel || GenerationModel.FLASH_3_1,
           size: '1K',
           aspectRatio: '1:1',
           referenceAssets: referenceImage ? [{ id: `ref_${i}`, url: referenceImage, roleNote: 'Base Asset' }] : [],
           bgConfig: { mode: 'transparent', color: '#FFFFFF', allowTransparency: true } as any,
-          gameContext: engine?.gameContext || { setting: 'Fantasy', tone: 'Epic' } as any,
+          gameContext: engine?.gameContext || { setting: '', tone: '' } as any,
           signal: new AbortController().signal,
           styleSnippet: engine?.activeArtStyleSnippet || '',
           mode: 'turnaround',
@@ -286,7 +288,7 @@ export default function TurnaroundStudio({ engine, onNavigate }: TurnaroundStudi
           newItems.push({
             id: `var_${Date.now()}_${i}`,
             url: result.image,
-            prompt: variationPrompt,
+            prompt: direction,
             varianceLevel: variance.pill,
             timestamp: Date.now()
           });
