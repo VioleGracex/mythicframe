@@ -1,7 +1,7 @@
 {
   "name": "mcp-server",
-  "version": "1.0.0",
-  "description": "",
+  "version": "1.7.4",
+  "description": "MythicFrame MCP server (bundled from src/mcp by `npm run build:mcp`; keep version in sync with the root package.json)",
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1"

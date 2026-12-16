@@ -28,6 +28,7 @@ export interface MythicEngineStatus {
   /** Failure patterns repeated in the last 24h; propose a fix to the user. */
   recurringIssues?: string[];
   serverRunning: boolean;
+  webServerReachable?: boolean;
   serverUrl: string;
   bridgeRunning: boolean;
   bridgePort: number;
@@ -60,6 +61,8 @@ export interface BEIGenerateOptions {
   mode?: 'image' | 'gif' | 'animate' | 'restyle' | 'design' | 'visualize';
   /** Project the job belongs to. A tab switching to a different project always starts a new chat. */
   projectId?: string;
+  /** false = the extension must not append its Character Cutout directive (scenes, maps, UI). */
+  cutout?: boolean;
 }
 
 export interface BEIGenerateResult {
@@ -243,8 +246,10 @@ export async function checkMythicStatus(): Promise<MythicEngineStatus> {
 
   // Summary message
   const statusParts: string[] = [];
-  if (serverRunning || bridgeRunning) {
+  if (serverRunning) {
     statusParts.push(`Server: Running on http://localhost:${WEB_PORT} (Bridge Port ${BRIDGE_PORT})`);
+  } else if (bridgeRunning) {
+    statusParts.push(`Server: bridge up on port ${BRIDGE_PORT}, but the web UI did not answer on http://localhost:${WEB_PORT}`);
   } else {
     statusParts.push(`Server: OFFLINE (use mythic_launch_server or npm run dev)`);
   }
@@ -266,7 +271,10 @@ export async function checkMythicStatus(): Promise<MythicEngineStatus> {
   return {
     network,
     recurringIssues,
+    // The bridge lives in the same process as the web server, so either answering means it runs;
+    // webServerReachable says whether the web UI itself answered on WEB_PORT.
     serverRunning: serverRunning || bridgeRunning,
+    webServerReachable: serverRunning,
     serverUrl: `http://localhost:${WEB_PORT}`,
     bridgeRunning,
     bridgePort: BRIDGE_PORT,
@@ -305,9 +313,9 @@ export async function launchMythicServer(): Promise<{ success: boolean; message:
     });
     devServer.unref();
 
-    // Poll for up to 8 seconds
+    // Poll for up to 30 seconds (cold Vite start can take a while)
     const start = Date.now();
-    while (Date.now() - start < 8000) {
+    while (Date.now() - start < 30000) {
       await new Promise(r => setTimeout(r, 1000));
       const checked = await checkMythicStatus();
       if (checked.serverRunning) {
@@ -319,8 +327,8 @@ export async function launchMythicServer(): Promise<{ success: boolean; message:
     }
 
     return {
-      success: true,
-      message: `Launched server start command; please allow a few seconds for initialization on http://localhost:${WEB_PORT}.`
+      success: false,
+      message: `Started 'npm run dev' in ${PROJECT_ROOT}, but the server did not answer on http://localhost:${WEB_PORT} within 30s. Check that terminal window for errors, then run mythic_status.`
     };
   } catch (err: any) {
     return { success: false, message: `Failed to launch server: ${err.message}` };
@@ -333,6 +341,7 @@ export async function launchMythicServer(): Promise<{ success: boolean; message:
 export async function openBEITab(target: 'gemini' | 'chatgpt' = 'gemini', accountSlot: number = 0): Promise<{ success: boolean; message: string }> {
   try {
     const res = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/open-tab`, {
+      signal: AbortSignal.timeout(BRIDGE_CALL_TIMEOUT_MS),
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ target, accountSlot, bringTabToFront: true })
@@ -354,6 +363,7 @@ export async function openBEITab(target: 'gemini' | 'chatgpt' = 'gemini', accoun
 export async function scanBEIAccounts(): Promise<{ success: boolean; message: string }> {
   try {
     const res = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/scan-accounts`, {
+      signal: AbortSignal.timeout(BRIDGE_CALL_TIMEOUT_MS),
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({})
@@ -374,6 +384,7 @@ export async function scanBEIAccounts(): Promise<{ success: boolean; message: st
 export async function setActiveBEITab(target: 'gemini' | 'chatgpt' = 'gemini', accountSlot: number = 0): Promise<{ success: boolean; message: string; tabId?: number }> {
   try {
     const res = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/set-active-tab`, {
+      signal: AbortSignal.timeout(BRIDGE_CALL_TIMEOUT_MS),
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ target, accountSlot })
@@ -396,6 +407,7 @@ export async function setActiveBEITab(target: 'gemini' | 'chatgpt' = 'gemini', a
 export async function switchAndVerifyBEITab(target: 'gemini' | 'chatgpt' = 'gemini', accountSlot: number = 0, tabId?: number, bringTabToFront = false): Promise<{ success: boolean; message: string; data?: any }> {
   try {
     const res = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/switch-and-verify-tab`, {
+      signal: AbortSignal.timeout(BRIDGE_CALL_TIMEOUT_MS * 3),
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ target, accountSlot, tabId, bringTabToFront })
@@ -417,6 +429,7 @@ export async function switchAndVerifyBEITab(target: 'gemini' | 'chatgpt' = 'gemi
 export async function fetchBEILibraryAssets(target: 'gemini' = 'gemini', accountSlot: number = 0, limit: number = 5): Promise<{ success: boolean; assets?: any[]; message?: string }> {
   try {
     const res = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/library`, {
+      signal: AbortSignal.timeout(BRIDGE_CALL_TIMEOUT_MS * 3),
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ target, accountSlot, limit })
@@ -487,13 +500,16 @@ export async function getMythicSettings(): Promise<any> {
     const res = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/status`, {
       signal: AbortSignal.timeout(3000)
     });
-    const statusData = res.ok ? await res.json() : null;
+    if (!res.ok) {
+      return { success: false, error: `MythicFrame bridge on port ${BRIDGE_PORT} answered with status ${res.status}` };
+    }
+    const statusData: any = await res.json();
     return {
       success: true,
       bridgeRunning: Boolean(statusData),
       bridgePort: BRIDGE_PORT,
       webPort: WEB_PORT,
-      extensionVersion: statusData?.extensionVersion || '1.5.6',
+      extensionVersion: statusData?.extensionVersion || null,
       connected: Boolean(statusData?.connected),
       accounts: statusData?.accounts || [],
       tabs: statusData?.tabs || [],
@@ -506,6 +522,21 @@ export async function getMythicSettings(): Promise<any> {
     };
   }
 }
+
+/** Local paths -> data URIs. A path that doesn't exist is an error, not a silently dropped image. */
+function loadImagesAsDataUris(images: string[]): string[] {
+  return (images || []).map((img) => {
+    if (typeof img !== 'string' || !img) throw new Error('Image entries must be file paths or data URIs.');
+    if (img.startsWith('data:image/')) return img;
+    if (!fs.existsSync(img)) throw new Error(`Image file not found: ${img}`);
+    const ext = path.extname(img).toLowerCase();
+    const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : 'image/jpeg';
+    return `data:${mime};base64,${fs.readFileSync(img).toString('base64')}`;
+  });
+}
+
+/** Short bridge calls (tab control, scans): fail fast instead of hanging the MCP call. */
+const BRIDGE_CALL_TIMEOUT_MS = 20000;
 
 function postJson(url: string, body: unknown, timeoutMs: number): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
@@ -557,18 +588,7 @@ export async function generateWithBEI(options: BEIGenerateOptions): Promise<BEIG
     }
   } catch {}
 
-  // Process reference images (convert local file paths to base64 data URIs if necessary)
-  const processedImages: string[] = [];
-  for (const img of images) {
-    if (img.startsWith('data:image/')) {
-      processedImages.push(img);
-    } else if (fs.existsSync(img)) {
-      const ext = path.extname(img).toLowerCase();
-      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-      const b64 = fs.readFileSync(img).toString('base64');
-      processedImages.push(`data:${mime};base64,${b64}`);
-    }
-  }
+  const processedImages = loadImagesAsDataUris(images);
 
   const payload = {
     prompt,
@@ -588,6 +608,7 @@ export async function generateWithBEI(options: BEIGenerateOptions): Promise<BEIG
     dispatchMode,
     chatSessionMode,
     mode,
+    cutout: options.cutout,
     projectId: projectId || 'default',
     source: 'mcp',
     proEmails
@@ -663,18 +684,7 @@ export async function queryBEIText(options: BEITextOptions): Promise<BEITextResu
     timeoutSeconds = 120
   } = options;
 
-  // Process reference images (convert local file paths to base64 data URIs)
-  const processedImages: string[] = [];
-  for (const img of images) {
-    if (img.startsWith('data:image/')) {
-      processedImages.push(img);
-    } else if (fs.existsSync(img)) {
-      const ext = path.extname(img).toLowerCase();
-      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-      const b64 = fs.readFileSync(img).toString('base64');
-      processedImages.push(`data:${mime};base64,${b64}`);
-    }
-  }
+  const processedImages = loadImagesAsDataUris(images);
 
   const payload = {
     prompt,
@@ -684,18 +694,12 @@ export async function queryBEIText(options: BEITextOptions): Promise<BEITextResu
     timeoutSeconds
   };
 
-  const response = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/text`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-
-  if (!response.ok) {
-    const errorData: any = await response.json().catch(() => ({ message: response.statusText }));
-    throw new Error(errorData.message || `BEI text query failed with status ${response.status}`);
+  const response = await postJson(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/text`, payload, (timeoutSeconds + 60) * 1000);
+  let result: any = {};
+  try { result = JSON.parse(response.body); } catch {}
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(result.message || result.error || `BEI text query failed with status ${response.status}`);
   }
-
-  const result: any = await response.json();
   if (!result.success || typeof result.text !== 'string') {
     throw new Error(result.error || result.message || 'BEI bridge did not return a valid text response.');
   }
@@ -724,40 +728,24 @@ export async function executeBeiEditorAction(options: BEIEditorActionOptions): P
     timeoutSeconds = 180
   } = options;
 
-  const processedImages: string[] = [];
-  for (const img of images) {
-    if (img.startsWith('data:image/')) {
-      processedImages.push(img);
-    } else if (fs.existsSync(img)) {
-      const ext = path.extname(img).toLowerCase();
-      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-      const b64 = fs.readFileSync(img).toString('base64');
-      processedImages.push(`data:${mime};base64,${b64}`);
-    }
+  const processedImages = loadImagesAsDataUris(images);
+
+  const response = await postJson(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/editor-action`, {
+    action,
+    prompt,
+    images: processedImages,
+    coordinates,
+    maskStrokes,
+    hexColor,
+    target,
+    accountSlot,
+    timeoutSeconds
+  }, (timeoutSeconds + 60) * 1000);
+  let result: any = {};
+  try { result = JSON.parse(response.body); } catch {}
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(result.message || result.error || `BEI editor action failed with status ${response.status}`);
   }
-
-  const response = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/editor-action`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      action,
-      prompt,
-      images: processedImages,
-      coordinates,
-      maskStrokes,
-      hexColor,
-      target,
-      accountSlot,
-      timeoutSeconds
-    })
-  });
-
-  if (!response.ok) {
-    const errorData: any = await response.json().catch(() => ({ message: response.statusText }));
-    throw new Error(errorData.message || `BEI editor action failed with status ${response.status}`);
-  }
-
-  const result: any = await response.json();
   if (!result || !result.image) {
     throw new Error('BEI editor action failed to return a valid image.');
   }

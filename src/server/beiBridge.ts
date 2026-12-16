@@ -2164,4 +2164,5 @@ Tell the user which issue keeps happening and propose a code fix in MythicFrame 
 }
 
 // Global singleton instance
-export const beiBridge = new BEIBridgeServer(58925);
+// BEI_PORT must match the port the MCP client uses; the browser extension itself connects to 58925.
+export const beiBridge = new BEIBridgeServer(Number(process.env.BEI_PORT) || 58925);

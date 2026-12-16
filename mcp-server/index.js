@@ -1322,8 +1322,10 @@ async function checkMythicStatus() {
     availableEngines.push("gemini-api");
   }
   const statusParts = [];
-  if (serverRunning || bridgeRunning) {
+  if (serverRunning) {
     statusParts.push(`Server: Running on http://localhost:${WEB_PORT} (Bridge Port ${BRIDGE_PORT})`);
+  } else if (bridgeRunning) {
+    statusParts.push(`Server: bridge up on port ${BRIDGE_PORT}, but the web UI did not answer on http://localhost:${WEB_PORT}`);
   } else {
     statusParts.push(`Server: OFFLINE (use mythic_launch_server or npm run dev)`);
   }
@@ -1342,7 +1344,10 @@ async function checkMythicStatus() {
   return {
     network,
     recurringIssues,
+    // The bridge lives in the same process as the web server, so either answering means it runs;
+    // webServerReachable says whether the web UI itself answered on WEB_PORT.
     serverRunning: serverRunning || bridgeRunning,
+    webServerReachable: serverRunning,
     serverUrl: `http://localhost:${WEB_PORT}`,
     bridgeRunning,
     bridgePort: BRIDGE_PORT,
@@ -1373,7 +1378,7 @@ async function launchMythicServer() {
     });
     devServer.unref();
     const start = Date.now();
-    while (Date.now() - start < 8e3) {
+    while (Date.now() - start < 3e4) {
       await new Promise((r) => setTimeout(r, 1e3));
       const checked = await checkMythicStatus();
       if (checked.serverRunning) {
@@ -1384,8 +1389,8 @@ async function launchMythicServer() {
       }
     }
     return {
-      success: true,
-      message: `Launched server start command; please allow a few seconds for initialization on http://localhost:${WEB_PORT}.`
+      success: false,
+      message: `Started 'npm run dev' in ${PROJECT_ROOT}, but the server did not answer on http://localhost:${WEB_PORT} within 30s. Check that terminal window for errors, then run mythic_status.`
     };
   } catch (err) {
     return { success: false, message: `Failed to launch server: ${err.message}` };
@@ -1394,6 +1399,7 @@ async function launchMythicServer() {
 async function openBEITab(target = "gemini", accountSlot = 0) {
   try {
     const res = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/open-tab`, {
+      signal: AbortSignal.timeout(BRIDGE_CALL_TIMEOUT_MS),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ target, accountSlot, bringTabToFront: true })
@@ -1411,6 +1417,7 @@ async function openBEITab(target = "gemini", accountSlot = 0) {
 async function scanBEIAccounts() {
   try {
     const res = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/scan-accounts`, {
+      signal: AbortSignal.timeout(BRIDGE_CALL_TIMEOUT_MS),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({})
@@ -1427,6 +1434,7 @@ async function scanBEIAccounts() {
 async function setActiveBEITab(target = "gemini", accountSlot = 0) {
   try {
     const res = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/set-active-tab`, {
+      signal: AbortSignal.timeout(BRIDGE_CALL_TIMEOUT_MS),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ target, accountSlot })
@@ -1444,6 +1452,7 @@ async function setActiveBEITab(target = "gemini", accountSlot = 0) {
 async function switchAndVerifyBEITab(target = "gemini", accountSlot = 0, tabId, bringTabToFront = false) {
   try {
     const res = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/switch-and-verify-tab`, {
+      signal: AbortSignal.timeout(BRIDGE_CALL_TIMEOUT_MS * 3),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ target, accountSlot, tabId, bringTabToFront })
@@ -1461,6 +1470,7 @@ async function switchAndVerifyBEITab(target = "gemini", accountSlot = 0, tabId, 
 async function fetchBEILibraryAssets(target = "gemini", accountSlot = 0, limit = 5) {
   try {
     const res = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/library`, {
+      signal: AbortSignal.timeout(BRIDGE_CALL_TIMEOUT_MS * 3),
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ target, accountSlot, limit })
@@ -1518,13 +1528,16 @@ async function getMythicSettings() {
     const res = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/status`, {
       signal: AbortSignal.timeout(3e3)
     });
-    const statusData = res.ok ? await res.json() : null;
+    if (!res.ok) {
+      return { success: false, error: `MythicFrame bridge on port ${BRIDGE_PORT} answered with status ${res.status}` };
+    }
+    const statusData = await res.json();
     return {
       success: true,
       bridgeRunning: Boolean(statusData),
       bridgePort: BRIDGE_PORT,
       webPort: WEB_PORT,
-      extensionVersion: statusData?.extensionVersion || "1.5.6",
+      extensionVersion: statusData?.extensionVersion || null,
       connected: Boolean(statusData?.connected),
       accounts: statusData?.accounts || [],
       tabs: statusData?.tabs || [],
@@ -1537,6 +1550,17 @@ async function getMythicSettings() {
     };
   }
 }
+function loadImagesAsDataUris(images) {
+  return (images || []).map((img) => {
+    if (typeof img !== "string" || !img) throw new Error("Image entries must be file paths or data URIs.");
+    if (img.startsWith("data:image/")) return img;
+    if (!fs.existsSync(img)) throw new Error(`Image file not found: ${img}`);
+    const ext = path.extname(img).toLowerCase();
+    const mime = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : ext === ".gif" ? "image/gif" : "image/jpeg";
+    return `data:${mime};base64,${fs.readFileSync(img).toString("base64")}`;
+  });
+}
+var BRIDGE_CALL_TIMEOUT_MS = 2e4;
 function postJson(url, body, timeoutMs) {
   return new Promise((resolve, reject) => {
     const data = Buffer.from(JSON.stringify(body));
@@ -1581,17 +1605,7 @@ async function generateWithBEI(options) {
     }
   } catch {
   }
-  const processedImages = [];
-  for (const img of images) {
-    if (img.startsWith("data:image/")) {
-      processedImages.push(img);
-    } else if (fs.existsSync(img)) {
-      const ext = path.extname(img).toLowerCase();
-      const mime = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
-      const b64 = fs.readFileSync(img).toString("base64");
-      processedImages.push(`data:${mime};base64,${b64}`);
-    }
-  }
+  const processedImages = loadImagesAsDataUris(images);
   const payload = {
     prompt,
     fullPrompt: prompt,
@@ -1610,6 +1624,7 @@ async function generateWithBEI(options) {
     dispatchMode,
     chatSessionMode,
     mode,
+    cutout: options.cutout,
     projectId: projectId || "default",
     source: "mcp",
     proEmails
@@ -1669,17 +1684,7 @@ async function queryBEIText(options) {
     accountSlot = 0,
     timeoutSeconds = 120
   } = options;
-  const processedImages = [];
-  for (const img of images) {
-    if (img.startsWith("data:image/")) {
-      processedImages.push(img);
-    } else if (fs.existsSync(img)) {
-      const ext = path.extname(img).toLowerCase();
-      const mime = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
-      const b64 = fs.readFileSync(img).toString("base64");
-      processedImages.push(`data:${mime};base64,${b64}`);
-    }
-  }
+  const processedImages = loadImagesAsDataUris(images);
   const payload = {
     prompt,
     images: processedImages,
@@ -1687,16 +1692,15 @@ async function queryBEIText(options) {
     accountSlot,
     timeoutSeconds
   };
-  const response = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/text`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  });
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({ message: response.statusText }));
-    throw new Error(errorData.message || `BEI text query failed with status ${response.status}`);
+  const response = await postJson(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/text`, payload, (timeoutSeconds + 60) * 1e3);
+  let result = {};
+  try {
+    result = JSON.parse(response.body);
+  } catch {
   }
-  const result = await response.json();
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(result.message || result.error || `BEI text query failed with status ${response.status}`);
+  }
   if (!result.success || typeof result.text !== "string") {
     throw new Error(result.error || result.message || "BEI bridge did not return a valid text response.");
   }
@@ -1718,37 +1722,26 @@ async function executeBeiEditorAction(options) {
     accountSlot = 0,
     timeoutSeconds = 180
   } = options;
-  const processedImages = [];
-  for (const img of images) {
-    if (img.startsWith("data:image/")) {
-      processedImages.push(img);
-    } else if (fs.existsSync(img)) {
-      const ext = path.extname(img).toLowerCase();
-      const mime = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
-      const b64 = fs.readFileSync(img).toString("base64");
-      processedImages.push(`data:${mime};base64,${b64}`);
-    }
+  const processedImages = loadImagesAsDataUris(images);
+  const response = await postJson(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/editor-action`, {
+    action,
+    prompt,
+    images: processedImages,
+    coordinates,
+    maskStrokes,
+    hexColor,
+    target,
+    accountSlot,
+    timeoutSeconds
+  }, (timeoutSeconds + 60) * 1e3);
+  let result = {};
+  try {
+    result = JSON.parse(response.body);
+  } catch {
   }
-  const response = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/editor-action`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      action,
-      prompt,
-      images: processedImages,
-      coordinates,
-      maskStrokes,
-      hexColor,
-      target,
-      accountSlot,
-      timeoutSeconds
-    })
-  });
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({ message: response.statusText }));
-    throw new Error(errorData.message || `BEI editor action failed with status ${response.status}`);
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(result.message || result.error || `BEI editor action failed with status ${response.status}`);
   }
-  const result = await response.json();
   if (!result || !result.image) {
     throw new Error("BEI editor action failed to return a valid image.");
   }
@@ -1774,10 +1767,18 @@ async function executeBeiEditorAction(options) {
 }
 
 // src/mcp/index.ts
+var mythicRoot = () => process.env.MYTHICFRAME_ROOT || (fs2.existsSync(path2.join(process.cwd(), "package.json")) ? process.cwd() : path2.resolve(path2.dirname(process.argv[1] || process.cwd()), ".."));
+var MCP_VERSION = (() => {
+  try {
+    return JSON.parse(fs2.readFileSync(path2.join(mythicRoot(), "package.json"), "utf8")).version || "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+})();
 var server = new Server(
   {
     name: "mythic-advanced-mcp",
-    version: "2.0.0"
+    version: MCP_VERSION
   },
   {
     capabilities: {
@@ -1785,6 +1786,23 @@ var server = new Server(
     }
   }
 );
+var GEMINI_IMAGE_MODEL = "gemini-3.1-flash-image";
+var SUPPORTED_ASPECT_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
+function validateAspectRatio(ratio) {
+  const r = (ratio || "1:1").split(" ")[0].trim();
+  if (!SUPPORTED_ASPECT_RATIOS.includes(r)) {
+    throw new Error(`Unsupported aspectRatio '${ratio}'. Use one of: ${SUPPORTED_ASPECT_RATIOS.join(", ")}.`);
+  }
+  return r;
+}
+var formatPreparedImagePrompt = (promptStr, aspectRatio, note = "") => `IMAGE PROMPT READY (nothing generated yet).
+
+To render it, call mythic_bei_generate (or mythic_smart_generate) with rawPrompt: true and aspectRatio: '${aspectRatio}'.${note ? `
+${note}` : ""}
+
+---START PROMPT---
+${promptStr}
+---END PROMPT---`;
 var executeImageGeneration = async (promptStr, aspectRatio = "1:1", toolName, apiKey) => {
   const effectiveKey = apiKey || process.env.GEMINI_API_KEY;
   if (!effectiveKey) {
@@ -1806,49 +1824,43 @@ Please embed this image for the user, AND provide a clickable markdown link [${p
       "Missing geminiApiKey and no active BEI browser session connected.\nOptions to generate:\n1. Pass 'geminiApiKey' or set GEMINI_API_KEY in .env.local (link: https://ai.google.dev/gemini-api/docs/api-key).\n2. Ensure MythicFrame is running (use 'mythic_launch_server') and open Google Gemini in Chrome with the BEI extension."
     );
   }
-  let aspectForGemini = "1:1";
-  const ratio = aspectRatio.split(" ")[0];
-  if (ratio === "16:9") {
-    aspectForGemini = "16:9";
-  }
-  if (ratio === "9:16") {
-    aspectForGemini = "9:16";
-  }
-  if (ratio === "3:4") {
-    aspectForGemini = "3:4";
-  }
-  if (ratio === "4:3") {
-    aspectForGemini = "4:3";
-  }
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-001:predict?key=${effectiveKey}`;
+  const model = process.env.MYTHIC_GEMINI_IMAGE_MODEL || GEMINI_IMAGE_MODEL;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const body = {
-    instances: [{ prompt: promptStr }],
-    parameters: { sampleCount: 1, aspectRatio: aspectForGemini }
+    contents: [{ role: "user", parts: [{ text: promptStr }] }],
+    generationConfig: { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: validateAspectRatio(aspectRatio) } }
   };
   try {
     const response = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
+      headers: { "Content-Type": "application/json", "x-goog-api-key": effectiveKey },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(18e4)
     });
     if (!response.ok) {
       const errorText = await response.text();
-      throw new Error(`Gemini API Error: ${errorText}`);
+      throw new Error(`Gemini API Error (${response.status}): ${errorText.slice(0, 500)}`);
     }
     const data = await response.json();
-    const base64Data = data.predictions[0].bytesBase64Encoded;
-    const arrayBuffer = Buffer.from(base64Data, "base64");
-    const projectRoot = process.env.MYTHICFRAME_ROOT || (fs2.existsSync(path2.join(process.cwd(), "package.json")) ? process.cwd() : path2.resolve(path2.dirname(process.argv[1] || process.cwd()), ".."));
-    const outDir = path2.join(projectRoot, "outputs");
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const imagePart = parts.find((p) => p?.inlineData?.data || p?.inline_data?.data);
+    const inline = imagePart?.inlineData || imagePart?.inline_data;
+    if (!inline?.data) {
+      const textReply = parts.map((p) => p?.text).filter(Boolean).join(" ").slice(0, 300);
+      throw new Error(`Gemini returned no image${textReply ? `: ${textReply}` : ""}`);
+    }
+    const mime = inline.mimeType || inline.mime_type || "image/png";
+    const ext = mime.includes("jpeg") ? "jpg" : mime.includes("webp") ? "webp" : "png";
+    const outDir = path2.join(mythicRoot(), "outputs");
     if (!fs2.existsSync(outDir)) fs2.mkdirSync(outDir, { recursive: true });
-    const fileName = `${toolName}_${Date.now()}.jpg`;
+    const fileName = `${toolName}_${Date.now()}.${ext}`;
     const filePath = path2.join(outDir, fileName);
-    fs2.writeFileSync(filePath, arrayBuffer);
+    fs2.writeFileSync(filePath, Buffer.from(inline.data, "base64"));
     return `IMAGE GENERATED SUCCESSFULLY!
 
-Agent, the image has been generated using Gemini Imagen 3 and saved here: ${filePath}
+Agent, the image has been generated with the Gemini API (${model}) and saved here: ${filePath}
 
-Please embed this image for the user, AND provide a clickable markdown link [${fileName}](file:///${filePath.replace(/\\\\/g, "/")}) so they can easily open it!`;
+Please embed this image for the user, AND provide a clickable markdown link [${fileName}](file:///${filePath.replace(/\\/g, "/")}) so they can easily open it!`;
   } catch (e) {
     throw new Error(`Failed to generate Gemini image: ${e.message}`);
   }
@@ -1862,13 +1874,12 @@ AGENT INSTRUCTION: Now, use your internal LLM reasoning to directly answer the u
 ${promptStr}
 ---END PROMPT---`;
 };
-var defaultGameContext = { setting: "High Fantasy", tone: "Epic" };
-var defaultBgConfig = { mode: "atmospheric" };
+var defaultGameContext = { setting: "", tone: "" };
+var defaultBgConfig = { mode: "auto", color: "#FFFFFF" };
 function getProjectConfig() {
   const caller = resolveCallerProject();
   if (caller.config) return caller.config;
-  const projectRoot = process.env.MYTHICFRAME_ROOT || (fs2.existsSync(path2.join(process.cwd(), "package.json")) ? process.cwd() : path2.resolve(path2.dirname(process.argv[1] || process.cwd()), ".."));
-  const projectFile = path2.join(projectRoot, "mythic_project.json");
+  const projectFile = path2.join(mythicRoot(), "mythic_project.json");
   if (fs2.existsSync(projectFile)) {
     try {
       return { ...JSON.parse(fs2.readFileSync(projectFile, "utf8")), projectName: caller.projectName };
@@ -1881,211 +1892,229 @@ function getActiveGameContext() {
   const cfg = getProjectConfig();
   return cfg.gameContext || defaultGameContext;
 }
+function projectFilePath() {
+  return resolveCallerProject().configFile || path2.join(process.cwd(), "mythic_project.json");
+}
+function readProjectFile(file) {
+  if (!fs2.existsSync(file)) return {};
+  const text = fs2.readFileSync(file, "utf8");
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    throw new Error(`${file} is not valid JSON (${e.message}). Fix or remove it before changing styles.`);
+  }
+}
+function toBgMode(mode, fallback = "transparent") {
+  const m = (mode || fallback).toLowerCase().replace(/\s+/g, "_").replace(/-/g, "_");
+  if (m === "ai_decides" || m === "auto") return "auto";
+  const allowed = ["solid", "scene", "none", "pattern", "transparent", "transparent_neo", "prompt_only", "auto"];
+  return allowed.includes(m) ? m : fallback;
+}
 function resolveProjectArtStyle(styleInput) {
   const cfg = getProjectConfig();
   return resolveArtStyleSnippet(styleInput, cfg.activeArtStyle, cfg.projectName, cfg.customStyles);
 }
+var PREP = "Returns an image prompt only (nothing is generated); render it with mythic_bei_generate and rawPrompt: true.";
+var ASPECT_DESC = "One of '1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'.";
+var BG_MODES = ["transparent", "transparent_neo", "solid", "scene", "pattern", "none", "prompt_only", "auto"];
+var FRAMINGS = ["extreme_close_up", "big_close_up", "close_up", "medium_close_up", "bust_shot", "medium_shot", "medium_long_shot", "three_quarter_shot", "american_shot", "full_shot", "long_shot", "extreme_long_shot", "very_wide_shot"];
 server.setRequestHandler(ListToolsRequestSchema, async () => {
   return {
     tools: [
       {
         name: "prepare_illustration_prompt",
-        description: "Prepares a highly optimized illustration or character prompt using MythicFrame rules. Supports character helper (pose, look target, expression), camera viewpoints, framing, chibi modes, seed control, and biological eraser.",
+        description: `${PREP} Character, creature or scene illustration, with pose, look target, expression, viewpoint, framing, chibi and biological-eraser options.`,
         inputSchema: {
           type: "object",
           properties: {
-            geminiApiKey: { type: "string" },
             prompt: { type: "string", description: "Base character, creature, or scene prompt" },
-            aspectRatio: { type: "string", description: "'1:1', '16:9', '9:16', '3:4', or '4:3'" },
-            style: { type: "string", description: "Art style snippet or style ID (e.g. 'arknights_tactical', 'pixel_art')" },
-            viewpoint: { type: "string", description: "Camera viewpoint: 'front', 'back', 'side', 'three-quarter', 'top-down', 'high-angle', 'low-angle', 'isometric', or 'cinematic'" },
-            framing: { type: "string", description: "Shot distance framing: 'extreme_close_up' (ECU), 'big_close_up' (BCU), 'close_up' (CU), 'medium_close_up' (MCU), 'bust_shot' (BUST), 'medium_shot' (MS), 'medium_long_shot' (MLS), 'three_quarter_shot' (3/4), 'american_shot' (AS), 'full_shot' (FS), 'long_shot' (LS), 'extreme_long_shot' (ELS), or 'very_wide_shot' (VWS)" },
-            characterPose: { type: "string", description: "Character pose/action description (e.g. 'standing heroic with sword raised', 'sitting relaxed on throne')" },
-            lookTarget: { type: "string", description: "Direction subject is looking: 'at camera / direct gaze', 'looking away', 'looking up', 'looking down'" },
-            expression: { type: "string", description: "Facial expression: 'stoic', 'gentle smile', 'fierce grin', 'mysterious smirk', 'angry'" },
-            backgroundMode: { type: "string", description: "'solid', 'transparent', 'scene', 'pattern', 'none', 'prompt-only', or 'AI Decides'" },
-            backgroundColor: { type: "string", description: "Hex color if solid, e.g. '#FFFFFF'" },
-            chibiMode: { type: "boolean", description: "Enable chibi styling. When true, chibiRatio selects proportion" },
-            chibiRatio: { type: "string", description: "'1:1' (micro_2h / nendoroid 2-head), '1:2' (chibi_3h / classic gacha 3-head), or '1:4' (deformed_4h / puchi 4-head)" },
-            noCharacters: { type: "boolean", description: "STRICT negative constraint removing all people, humanoids, creatures, and animals. Use for environments, landscapes, props, inventory icons, and UI scenes." },
-            biologicalEraser: { type: "boolean", description: "STRICT negative constraint erasing all skin, eyes, face, hair, and body parts to render a hollow ghost asset / standalone equipment." },
-            seed: { type: "number", description: "Seed number for deterministic prompt repeatability" }
+            aspectRatio: { type: "string", description: ASPECT_DESC },
+            style: { type: "string", description: "Art style snippet or style ID (e.g. 'arknights_tactical', 'pixel_art'); defaults to the project's active style" },
+            viewpoint: { type: "string", enum: ["front", "back", "side", "three-quarter", "top-down", "high-angle", "low-angle", "isometric", "cinematic"], description: "Camera viewpoint" },
+            framing: { type: "string", enum: FRAMINGS, description: "Shot distance, from extreme close-up to very wide shot" },
+            characterPose: { type: "string", description: "Pose/action, e.g. 'standing heroic with sword raised'" },
+            lookTarget: { type: "string", description: "Where the subject looks: 'at camera', 'away', 'up', 'down', ..." },
+            expression: { type: "string", description: "Facial expression, e.g. 'stoic', 'fierce grin'" },
+            backgroundMode: { type: "string", enum: BG_MODES, description: "Background handling (default 'transparent' = flat white for cutout)" },
+            backgroundColor: { type: "string", description: "Hex color when backgroundMode is 'solid', e.g. '#1A1A2E'" },
+            chibiMode: { type: "boolean", description: "Enable chibi styling; chibiRatio picks the proportion" },
+            chibiRatio: { type: "string", enum: ["1:1", "1:2", "1:4"], description: "'1:1' 2-head, '1:2' 3-head (default), '1:4' 4-head" },
+            noCharacters: { type: "boolean", description: "Remove all people, creatures and animals (environments, props, icons)" },
+            biologicalEraser: { type: "boolean", description: "Erase skin, face, hair and body: hollow 'ghost' equipment/clothing asset" }
           },
           required: ["prompt"]
         }
       },
       {
         name: "prepare_ui_reimagine_prompt",
-        description: "Prepares a prompt for UI/HUD Reimagine feature.",
+        description: `${PREP} Restyles a game UI/HUD screenshot (pass the screenshot as images to mythic_bei_generate).`,
         inputSchema: {
           type: "object",
           properties: {
-            geminiApiKey: { type: "string" },
-            prompt: { type: "string" },
-            styleSnippet: { type: "string" },
-            uiMood: { type: "string" },
-            uiArchetype: { type: "string" },
-            uiMaterial: { type: "string" }
+            prompt: { type: "string", description: "What the new UI should look like" },
+            style: { type: "string", description: "Art style snippet or style ID" },
+            uiMood: { type: "string", description: "Mood, e.g. 'dark gothic', 'cozy farming'" },
+            uiArchetype: { type: "string", description: "Structural framework, e.g. 'mmo-hud', 'card-battler'" },
+            uiMaterial: { type: "string", description: "Surface material, e.g. 'brushed-metal', 'parchment'" },
+            changeBackground: { type: "boolean", description: "Also repaint the background art (default false: keep the art, restyle UI only)" },
+            lockPositions: { type: "boolean", description: "Keep every UI element in its exact position" },
+            aspectRatio: { type: "string", description: `${ASPECT_DESC} Default '16:9'.` }
           },
           required: ["prompt"]
         }
       },
       {
         name: "prepare_clothes_prompt",
-        description: "Prepares a prompt for the Clothes Designer studio. Can generate clothes on character or hollow ghost assets (Biological Eraser).",
+        description: `${PREP} Clothes Designer: an outfit worn by a character, or a hollow 'ghost' garment asset.`,
         inputSchema: {
           type: "object",
           properties: {
-            geminiApiKey: { type: "string" },
-            prompt: { type: "string", description: "Clothing description, garment items, fabrics, and colors" },
-            styleSnippet: { type: "string", description: "Optional art style snippet" },
-            renderMode: { type: "string", enum: ["character", "asset"], description: "'asset' enables Biological Eraser (erases all body/skin/face, rendering hollow 3D ghost clothes). 'character' renders worn on character." },
-            lockPose: { type: "boolean", description: "Strictly preserve reference anatomy and body posture" },
-            layout: { type: "string", enum: ["single", "spread"], description: "'single' view or 'spread' (multi-view orthographic fashion design sheet)" },
-            framing: { type: "string", enum: ["extreme_close_up", "big_close_up", "close_up", "medium_close_up", "bust_shot", "medium_shot", "medium_long_shot", "three_quarter_shot", "american_shot", "full_shot", "long_shot", "extreme_long_shot", "very_wide_shot", "full-body", "waist-up", "bust", "head-only"], description: "Shot distance preset (ordered ECU to VWS) or legacy framing" }
+            prompt: { type: "string", description: "Garments, fabrics and colors" },
+            style: { type: "string", description: "Art style snippet or style ID" },
+            renderMode: { type: "string", enum: ["character", "asset"], description: "'character' = worn; 'asset' = hollow ghost clothes, no body" },
+            lockPose: { type: "boolean", description: "Keep the reference character's pose (default true)" },
+            layout: { type: "string", enum: ["single", "spread"], description: "'single' view or 'spread' multi-view fashion sheet" },
+            framing: { type: "string", enum: FRAMINGS, description: "Shot distance (default 'full_shot')" },
+            backgroundMode: { type: "string", enum: BG_MODES, description: "Default 'transparent'" },
+            aspectRatio: { type: "string", description: ASPECT_DESC }
           },
           required: ["prompt"]
         }
       },
       {
         name: "prepare_map_grid_prompt",
-        description: "Prepares a prompt for the Map Grid generator.",
+        description: `${PREP} Tile/grid-aligned game map (top-down or isometric), environment only.`,
         inputSchema: {
           type: "object",
           properties: {
-            geminiApiKey: { type: "string" },
-            prompt: { type: "string" },
-            styleSnippet: { type: "string" },
-            viewMode: { type: "string", description: "'top-down' or 'isometric'" },
-            primaryColor: { type: "string" }
+            prompt: { type: "string", description: "Map content, e.g. 'swamp village with docks'" },
+            style: { type: "string", description: "Art style snippet or style ID" },
+            viewMode: { type: "string", enum: ["top-down", "isometric"], description: "Default 'isometric'" },
+            gridWidth: { type: "number", description: "Tiles across (default 10)" },
+            gridHeight: { type: "number", description: "Tiles down (default 10)" },
+            primaryColor: { type: "string", description: "Dominant terrain hex color" },
+            aspectRatio: { type: "string", description: `${ASPECT_DESC} Default '16:9'.` }
           },
           required: ["prompt"]
         }
       },
       {
         name: "prepare_pose_studio_prompt",
-        description: "Prepares a Pose Studio prompt forcing strict skeletal adherence.",
+        description: `${PREP} Character in a specific pose. Pass joints for a skeletal guide, or describe the pose in the prompt.`,
         inputSchema: {
           type: "object",
           properties: {
-            geminiApiKey: { type: "string" },
-            prompt: { type: "string" },
-            styleSnippet: { type: "string" }
+            prompt: { type: "string", description: "Character and pose description" },
+            style: { type: "string", description: "Art style snippet or style ID" },
+            joints: {
+              type: "array",
+              description: "Optional skeleton: joint positions as percentages (0-100) of image width/height",
+              items: { type: "object", properties: { name: { type: "string" }, x: { type: "number" }, y: { type: "number" } }, required: ["name", "x", "y"] }
+            },
+            backgroundMode: { type: "string", enum: BG_MODES, description: "Default 'transparent'" },
+            aspectRatio: { type: "string", description: ASPECT_DESC }
           },
           required: ["prompt"]
         }
       },
       {
         name: "prepare_sprite_sheet_prompts",
-        description: "Prepares a text-generation prompt asking for a list of sprite sheet poses.",
+        description: "Returns a text prompt (for you to answer with your own reasoning) that produces a list of sprite-sheet poses for a character. No image is generated.",
         inputSchema: {
           type: "object",
           properties: {
-            geminiApiKey: { type: "string" },
-            prompt: { type: "string" },
-            frameCount: { type: "number" }
+            prompt: { type: "string", description: "Character description" },
+            frameCount: { type: "number", description: "Number of frames (1-32)" }
           },
           required: ["prompt", "frameCount"]
         }
       },
       {
         name: "prepare_frame_prompt",
-        description: "Prepares an image prompt for generating UI frames or borders.",
+        description: `${PREP} Card frame or UI border.`,
         inputSchema: {
           type: "object",
           properties: {
-            geminiApiKey: { type: "string" },
-            prompt: { type: "string" },
-            styleSnippet: { type: "string" },
-            elements: { type: "array", items: { type: "string" } }
+            prompt: { type: "string", description: "Frame description" },
+            style: { type: "string", description: "Art style snippet or style ID" },
+            elements: { type: "array", items: { type: "string" }, description: "Elements to include, e.g. ['name_banner', 'mana_cost', 'rarity_gem']" },
+            aspectRatio: { type: "string", description: `${ASPECT_DESC} Default '2:3'.` }
           },
           required: ["prompt", "elements"]
         }
       },
       {
         name: "prepare_background_asset_prompt",
-        description: "Prepares an image prompt for generating a background asset.",
+        description: `${PREP} Background or pattern asset (no characters unless asked).`,
         inputSchema: {
           type: "object",
           properties: {
-            geminiApiKey: { type: "string" },
-            prompt: { type: "string" },
-            styleSnippet: { type: "string" },
-            patternType: { type: "string" }
+            prompt: { type: "string", description: "Background description" },
+            style: { type: "string", description: "Art style snippet or style ID" },
+            patternType: { type: "string", description: "e.g. 'scene', 'texture', 'tileable', 'gradient'" },
+            aspectRatio: { type: "string", description: `${ASPECT_DESC} Default '16:9'.` }
           },
           required: ["prompt", "patternType"]
         }
       },
       {
         name: "prepare_extract_clothes_prompt",
-        description: "Prepares an image prompt for ghosting out biological parts and keeping clothes.",
+        description: `${PREP} Removes the body from a character image and keeps only the outfit. Pass the character image in images when you call mythic_bei_generate.`,
         inputSchema: {
           type: "object",
           properties: {
-            geminiApiKey: { type: "string" },
-            backgroundMode: { type: "string", description: "'transparent' or 'solid'" }
+            backgroundMode: { type: "string", enum: BG_MODES, description: "Default 'transparent'" },
+            backgroundColor: { type: "string", description: "Hex color when backgroundMode is 'solid'" }
           },
           required: []
         }
       },
       {
         name: "prepare_card_suggestions_prompt",
-        description: "Prepares a text prompt for generating TCG card name and effect suggestions based on art.",
+        description: "Returns a text prompt (for you to answer with your own reasoning) that suggests TCG card names and effects for a piece of art. No image is generated.",
         inputSchema: {
           type: "object",
           properties: {
-            geminiApiKey: { type: "string" },
-            artPrompt: { type: "string" },
-            currentName: { type: "string" }
+            artPrompt: { type: "string", description: "Description of the card art" },
+            currentName: { type: "string", description: "Current card name, if any" }
           },
-          required: ["prompt"]
+          required: ["artPrompt"]
         }
       },
       {
-        name: "batch_studio_generate",
-        description: "Generates a batch of images for multiple subjects and variations using the free API.",
+        name: "mythic_batch_generate",
+        description: "Generates a batch of images (every subject x every variation) through the free pollinations.ai web API, saved under outputs/batch. Max 20 images per call. Lower quality than BEI; use mythic_bei_generate for final art.",
         inputSchema: {
           type: "object",
           properties: {
-            geminiApiKey: { type: "string" },
-            subjects: { type: "array", items: { type: "string" }, description: "Array of character prompts" },
-            variations: { type: "array", items: { type: "string" }, description: "Array of variations, e.g. ['full-body', 'waist-up', 'chibi']" },
-            aspectRatio: { type: "string" },
-            style: { type: "string" },
-            backgroundMode: { type: "string" },
+            subjects: { type: "array", items: { type: "string" }, description: "Character prompts" },
+            variations: { type: "array", items: { type: "string" }, description: "Per-subject variations: any framing id (e.g. 'full_shot', 'medium_shot', 'bust_shot') or 'chibi'" },
+            aspectRatio: { type: "string", description: ASPECT_DESC },
+            style: { type: "string", description: "Art style snippet or style ID" },
+            backgroundMode: { type: "string", enum: BG_MODES },
             backgroundColor: { type: "string" },
-            chibiRatio: { type: "string", description: "'1:1', '1:2', or '1:4'" }
+            chibiRatio: { type: "string", enum: ["1:1", "1:2", "1:4"] }
           },
           required: ["subjects", "variations"]
         }
       },
       {
         name: "mythic_status",
-        description: "Checks whether MythicFrame web server (localhost:3488) and BEI browser bridge (port 58925) are running, and returns active browser tabs, logged-in Google/ChatGPT accounts, and available image engines.",
-        inputSchema: {
-          type: "object",
-          properties: {},
-          required: []
-        }
+        description: "Checks the MythicFrame web server and BEI browser bridge, and lists open Gemini/ChatGPT tabs, logged-in accounts and available image engines.",
+        inputSchema: { type: "object", properties: {}, required: [] }
       },
       {
         name: "mythic_launch_server",
-        description: "Auto-launches the MythicFrame server (web UI & BEI bridge on port 3488 and 58925) if it is currently offline.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            port: { type: "number", description: "Port number (default 3488)" }
-          },
-          required: []
-        }
+        description: "Starts the MythicFrame server (web UI + BEI bridge) if it is offline and waits up to 30s for it to answer.",
+        inputSchema: { type: "object", properties: {}, required: [] }
       },
       {
         name: "mythic_open_tab",
-        description: "Opens or focuses a Google Gemini or ChatGPT tab in Chrome via BEI so the user can log in with their browser account.",
+        description: "Opens or focuses a Google Gemini or ChatGPT tab in Chrome via BEI so the user can log in.",
         inputSchema: {
           type: "object",
           properties: {
-            target: { type: "string", enum: ["gemini", "chatgpt"], description: "Browser target (default 'gemini')" },
+            target: { type: "string", enum: ["gemini", "chatgpt"], description: "Default 'gemini'" },
             accountSlot: { type: "number", description: "Account slot (default 0)" }
           },
           required: []
@@ -2093,203 +2122,196 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: "mythic_scan_accounts",
-        description: "Scans and auto-detects all logged-in Google accounts across Chrome account slots (/u/0/ through /u/3/) in the background via BEI.",
-        inputSchema: {
-          type: "object",
-          properties: {},
-          required: []
-        }
+        description: "Detects all Google accounts logged in to Chrome (slots /u/0/ to /u/3/) in the background via BEI.",
+        inputSchema: { type: "object", properties: {}, required: [] }
       },
       {
         name: "mythic_set_active_tab",
-        description: "Ensures the Google Gemini or ChatGPT tab is set as active in Chrome, preventing Chromium background tab throttling.",
+        description: "Makes the Gemini/ChatGPT tab the active tab in its window (prevents background throttling). Use mythic_switch_and_verify_tab to also check generation state and harvest an image.",
         inputSchema: {
           type: "object",
           properties: {
-            target: { type: "string", enum: ["gemini", "chatgpt"], description: "AI service target (default 'gemini')" },
-            accountSlot: { type: "number", description: "Account slot index (default 0)" }
+            target: { type: "string", enum: ["gemini", "chatgpt"], description: "Default 'gemini'" },
+            accountSlot: { type: "number", description: "Account slot (default 0)" }
           },
           required: []
         }
       },
       {
         name: "mythic_switch_and_verify_tab",
-        description: "Brings the Google Gemini or ChatGPT tab to the foreground, focuses its browser window to defeat background DOM throttling, checks live generation status, and harvests any completed image directly from the DOM.",
+        description: "Activates the Gemini/ChatGPT tab, reports whether it is still generating, and saves any finished image found on the page.",
         inputSchema: {
           type: "object",
           properties: {
-            target: { type: "string", enum: ["gemini", "chatgpt"], description: "Browser target (default 'gemini')" },
+            target: { type: "string", enum: ["gemini", "chatgpt"], description: "Default 'gemini'" },
             accountSlot: { type: "number", description: "Account slot (default 0)" },
-            tabId: { type: "number", description: "Optional specific tab ID to activate and verify" },
-            bringTabToFront: { type: "boolean", description: "If true, explicitly brings window and tab to foreground. Default: false (Silent background ghost mode)." }
+            tabId: { type: "number", description: "Optional specific tab ID" },
+            bringTabToFront: { type: "boolean", description: "Also bring the window to the foreground (default false)" }
           },
           required: []
         }
       },
       {
         name: "mythic_fetch_library_assets",
-        description: "Fetches generated image assets from Google Gemini Web Library (/library). Supports keyword searching and auto-downloading assets to local disk. Useful when DOM chat extraction fails or to retrieve past generated images.",
+        description: "Lists images from the Gemini web Library (/library), optionally filtered by keyword, and can download the newest match to outputs/bei/.",
         inputSchema: {
           type: "object",
           properties: {
-            target: { type: "string", enum: ["gemini"], description: "Target AI service (default 'gemini')" },
-            accountSlot: { type: "number", description: "Google account slot index (default 0)" },
-            limit: { type: "number", description: "Number of assets to retrieve (default 5)" },
-            searchQuery: { type: "string", description: "Optional search query or keywords to filter library assets by prompt/alt text" },
-            downloadLatest: { type: "boolean", description: "If true, automatically downloads the first/matching library image to disk (outputs/bei/) and returns a clickable local file link" }
+            accountSlot: { type: "number", description: "Google account slot (default 0)" },
+            limit: { type: "number", description: "Assets to return (default 5, max 50)" },
+            searchQuery: { type: "string", description: "Keywords to filter by prompt/alt text" },
+            downloadLatest: { type: "boolean", description: "Download the first match and return a local file link" }
           },
           required: []
         }
       },
       {
         name: "mythic_bei_generate",
-        description: "Generates or edits an image via the Browser Extension Interface (BEI) using active Google Gemini or ChatGPT browser sessions with ZERO API key required. Supports Nano Banana 3 prompt features (HEX color codes, explicit font names, and same_chat multi-turn consistency) as the fastest default path.",
+        description: "Generates or edits an image through the BEI browser extension using the user's logged-in Gemini or ChatGPT session (no API key). Plain prompts are wrapped with MythicFrame's project context and style; pass rawPrompt: true to send a prompt from a prepare_* tool unchanged.",
         inputSchema: {
           type: "object",
           properties: {
-            prompt: { type: "string", description: "Image generation prompt" },
-            aspectRatio: { type: "string", description: "'1:1', '16:9', '9:16', '3:4', or '4:3' (default '1:1')" },
-            target: { type: "string", enum: ["gemini", "chatgpt"], description: "AI service target (default 'gemini')" },
-            accountSlot: { type: "number", description: "Account slot index (default 0)" },
-            preferredEmail: { type: "string", description: "Preferred Google/OpenAI account email to use for routing" },
-            images: { type: "array", items: { type: "string" }, description: "Array of reference image paths or base64 data URIs" },
-            style: { type: "string", description: "Optional art style snippet" },
-            quality: { type: "string", enum: ["standard", "high", "ultra_original"], description: "Image resolution & quality mode: 'ultra_original' (master full-res), 'high' (2K), or 'standard' (preview)" },
-            transparentBackground: { type: "boolean", description: "If true, isolates subject on a clean flat white background ready for transparent cutout." },
-            cleanBackground: { type: "boolean", description: "Alias for transparentBackground." },
-            chatSessionMode: { type: "string", enum: ["same_chat", "temporary_chat", "new_chat"], description: "Conversation session mode: 'same_chat' (reuses current conversation thread), 'new_chat' (forces fresh conversation), or 'temporary_chat'. Default: 'same_chat'" },
-            mode: { type: "string", enum: ["image", "gif", "animate", "restyle", "design", "visualize"], description: "Generation mode. 'image' (default). 'gif' asks Gemini for an animated GIF and saves the raw animated file (.gif/.webp/.mp4) untouched. 'animate' animates the reference image. 'restyle' re-renders the reference image in a new style, 'design' makes a graphic/layout design, 'visualize' makes an explanatory visual." },
-            timeoutSeconds: { type: "number", description: "Timeout in seconds (default 120)" }
+            prompt: { type: "string", description: "Image prompt" },
+            rawPrompt: { type: "boolean", description: "Send the prompt exactly as given (use for prepare_* output). Default false." },
+            aspectRatio: { type: "string", description: `${ASPECT_DESC} Default '1:1'.` },
+            target: { type: "string", enum: ["gemini", "chatgpt"], description: "Default 'gemini'" },
+            accountSlot: { type: "number", description: "Pin a Google account slot (default: Pro-first automatic choice)" },
+            preferredEmail: { type: "string", description: "Route to this account email" },
+            images: { type: "array", items: { type: "string" }, description: "Reference image file paths or data URIs" },
+            style: { type: "string", description: "Art style snippet or style ID (ignored with rawPrompt)" },
+            quality: { type: "string", enum: ["standard", "high", "ultra_original"], description: "'ultra_original' full-res master (default), 'high' 2K, 'standard' preview" },
+            transparentBackground: { type: "boolean", description: "Isolate the subject on flat white for background removal" },
+            cleanBackground: { type: "boolean", description: "Alias for transparentBackground" },
+            chatSessionMode: { type: "string", enum: ["same_chat", "temporary_chat", "new_chat"], description: "'same_chat' reuses the thread (consistency, default); 'new_chat' for unrelated subjects or after a refusal" },
+            dispatchMode: { type: "string", enum: ["single", "multi"], description: "'multi' spreads batch work across idle accounts; default 'single'" },
+            mode: { type: "string", enum: ["image", "gif", "animate", "restyle", "design", "visualize"], description: "'image' (default); 'gif' animated GIF; 'animate' animates the reference; 'restyle' re-renders the reference; 'design' graphic/layout; 'visualize' explanatory visual" },
+            timeoutSeconds: { type: "number", description: "Default 480. Use 600+ for gif/animate." }
           },
           required: ["prompt"]
         }
       },
       {
         name: "mythic_smart_generate",
-        description: "Unified generator for MythicFrame that intelligently discovers and routes to the best available engine (BEI browser extension or Gemini API key).",
+        description: "Generates an image with the best available engine: BEI browser session first, then the Gemini API key. engine: 'prompt-only' returns the assembled prompt without generating.",
         inputSchema: {
           type: "object",
           properties: {
-            prompt: { type: "string", description: "Image generation prompt" },
-            engine: { type: "string", enum: ["auto", "bei", "gemini-api", "prompt-only"], description: "Engine route (default 'auto')" },
-            geminiApiKey: { type: "string", description: "Optional Gemini API key if using gemini-api route" },
-            aspectRatio: { type: "string", description: "'1:1', '16:9', '9:16', '3:4', '4:3'" },
+            prompt: { type: "string", description: "Image prompt" },
+            rawPrompt: { type: "boolean", description: "Send the prompt exactly as given (use for prepare_* output)" },
+            engine: { type: "string", enum: ["auto", "bei", "gemini-api", "prompt-only"], description: "Default 'auto'" },
+            geminiApiKey: { type: "string", description: "Gemini API key for the gemini-api route (else GEMINI_API_KEY)" },
+            aspectRatio: { type: "string", description: `${ASPECT_DESC} Default '1:1'.` },
             style: { type: "string", description: "Art style snippet or style ID" },
-            transparentBackground: { type: "boolean", description: "If true, isolates subject on a clean flat white background ready for transparent cutout." },
-            cleanBackground: { type: "boolean", description: "Alias for transparentBackground." },
-            quality: { type: "string", enum: ["standard", "high", "ultra_original"], description: "Image resolution & quality mode for BEI: 'ultra_original', 'high', or 'standard'" },
-            images: { type: "array", items: { type: "string" }, description: "Optional reference images" },
+            transparentBackground: { type: "boolean", description: "Isolate the subject on flat white for background removal" },
+            cleanBackground: { type: "boolean", description: "Alias for transparentBackground" },
+            quality: { type: "string", enum: ["standard", "high", "ultra_original"], description: "BEI quality" },
+            images: { type: "array", items: { type: "string" }, description: "Reference image file paths or data URIs (BEI only)" },
             target: { type: "string", enum: ["gemini", "chatgpt"] },
             accountSlot: { type: "number" },
-            preferredEmail: { type: "string", description: "Preferred Google/OpenAI account email to use for routing" },
-            chatSessionMode: { type: "string", enum: ["same_chat", "temporary_chat", "new_chat"], description: "Conversation session mode: 'same_chat' (reuses active thread), 'new_chat' (forces fresh conversation). Default: 'same_chat'" }
+            preferredEmail: { type: "string", description: "Route to this account email" },
+            chatSessionMode: { type: "string", enum: ["same_chat", "temporary_chat", "new_chat"], description: "Default 'same_chat'" },
+            dispatchMode: { type: "string", enum: ["single", "multi"] },
+            mode: { type: "string", enum: ["image", "gif", "animate", "restyle", "design", "visualize"], description: "BEI generation mode (default 'image')" },
+            timeoutSeconds: { type: "number", description: "BEI timeout (default 480)" }
           },
           required: ["prompt"]
         }
       },
       {
-        name: "launch_web_ui",
-        description: "Manually launches the MythicFrame web UI on localhost port 3488 if the auto-launch failed.",
-        inputSchema: {
-          type: "object",
-          properties: {},
-          required: []
-        }
-      },
-      {
         name: "mythic_get_settings",
-        description: "Fetches and displays all active MythicFrame settings, BEI configuration, connected browser accounts, slots, and quality/multi-account preferences.",
-        inputSchema: {
-          type: "object",
-          properties: {},
-          required: []
-        }
+        description: "Shows the BEI bridge connection, extension version, active jobs, connected accounts and open AI tabs.",
+        inputSchema: { type: "object", properties: {}, required: [] }
       },
       {
         name: "mythic_list_art_styles",
-        description: "Lists all available art styles (45+ built-in styles + custom project styles) with style IDs, descriptions, and prompt snippets. Supports keyword filtering by theme or aesthetic.",
+        description: "Lists built-in and project custom art styles (ID, category, description, prompt snippet), optionally filtered.",
         inputSchema: {
           type: "object",
           properties: {
-            category: { type: "string", description: "Optional filter: 'Game Art', 'Anime/Manga', 'Digital Painting', 'Traditional', 'Abstract/UI', 'Retro', 'Other'" },
-            query: { type: "string", description: "Optional search query or keywords to filter styles by theme, mood, or aesthetic (e.g. 'feudal', 'fantasy', 'anime', 'pixel', 'dark')" }
+            category: { type: "string", description: "Filter: 'Game Art', 'Anime/Manga', 'Digital Painting', 'Traditional', 'Abstract/UI', 'Retro', 'Other', 'Custom'" },
+            query: { type: "string", description: "Keywords, e.g. 'feudal', 'pixel', 'dark'" }
           },
           required: []
         }
       },
       {
         name: "mythic_apply_art_style",
-        description: "Applies an art style from the library or sets a custom prompt anchor in mythic_project.json so subsequent generations use it.",
+        description: "Sets the project's active art style in mythic_project.json (the caller's project) so later generations use it.",
         inputSchema: {
           type: "object",
           properties: {
-            styleId: { type: "string", description: "ID of the art style to activate (e.g. 'arknights_tactical', 'dark_souls', 'pixel_art')" },
-            customPromptSnippet: { type: "string", description: "Optional custom prompt snippet override" }
+            styleId: { type: "string", description: "Style ID or name (see mythic_list_art_styles)" },
+            customPromptSnippet: { type: "string", description: "Optional snippet that overrides the style's own" }
           },
           required: ["styleId"]
         }
       },
       {
         name: "mythic_create_art_style",
-        description: "Creates and saves a new custom art style into mythic_project.json for reusable game asset synthesis.",
+        description: "Saves a new custom art style to the project's mythic_project.json.",
         inputSchema: {
           type: "object",
           properties: {
-            id: { type: "string", description: "Unique identifier for the new style, e.g. 'cyber_samurai'" },
-            name: { type: "string", description: "Display name for the style" },
-            promptSnippet: { type: "string", description: "Exact visual prompt snippet and negative/positive style anchors" },
-            description: { type: "string", description: "Short description of the aesthetic and rendering technique" },
-            category: { type: "string", description: "Category name (default 'Custom')" }
+            id: { type: "string", description: "Unique ID, e.g. 'cyber_samurai'" },
+            name: { type: "string", description: "Display name" },
+            promptSnippet: { type: "string", description: "Style prompt snippet" },
+            description: { type: "string", description: "Short description" },
+            category: { type: "string", description: "Category (default 'Custom')" }
           },
           required: ["id", "name", "promptSnippet"]
         }
       },
       {
         name: "mythic_extract_props",
-        description: "Extracts and categorizes character props, garments, equipment, accessories, and anatomy from a reference image (similar to Lychee Studio Props Extraction node). Returns structured JSON breakdown and isolated generation-ready prompts via BEI with zero API key required.",
+        description: "Breaks a character image into its props, garments, equipment and accessories via BEI (no API key). Returns structured JSON plus a generation-ready prompt per item.",
         inputSchema: {
           type: "object",
           properties: {
-            image: { type: "string", description: "Absolute path to local character image file or base64 data URI" },
-            granularity: { type: "string", enum: ["minimal", "standard", "detailed"], description: "Level of prop detail: 'minimal' (5-7 macro props), 'standard' (8-10 distinct items), 'detailed' (12-16 items including micro-trim/clasps). Default 'standard'" },
-            mergeSymmetrical: { type: "boolean", description: "If true, merges symmetrical pairs (e.g. boots, gauntlets) into single prop entries. Default true" },
-            includeHeadBody: { type: "boolean", description: "If true, includes facial features, hair, and anatomy as distinct items. If false, focuses strictly on removable clothes, armor, and gear. Default false" },
-            target: { type: "string", enum: ["gemini", "chatgpt"], description: "AI service target (default 'gemini')" },
-            accountSlot: { type: "number", description: "Account slot index (default 0)" },
-            timeoutSeconds: { type: "number", description: "Timeout in seconds (default 180)" }
+            image: { type: "string", description: "Character image file path or data URI" },
+            granularity: { type: "string", enum: ["minimal", "standard", "detailed"], description: "'minimal' 5-7 items, 'standard' 8-10 (default), 'detailed' 12-16" },
+            mergeSymmetrical: { type: "boolean", description: "Merge pairs (boots, gauntlets) into one item. Default true" },
+            includeHeadBody: { type: "boolean", description: "Also list face, hair and anatomy. Default false" },
+            target: { type: "string", enum: ["gemini", "chatgpt"], description: "Default 'gemini'" },
+            accountSlot: { type: "number", description: "Account slot (default 0)" },
+            timeoutSeconds: { type: "number", description: "Default 180" }
           },
           required: ["image"]
         }
       },
       {
         name: "mythic_bei_chat",
-        description: "Sends a direct text or multimodal vision inquiry to an active Google Gemini or ChatGPT browser session via BEI with ZERO API key required. Perfect for asking questions about images, analyzing gameplay scenes, or general reasoning without consuming API quota.",
+        description: "Sends a text or image question to the user's Gemini or ChatGPT browser session via BEI (no API key) and returns the text answer.",
         inputSchema: {
           type: "object",
           properties: {
-            prompt: { type: "string", description: "The inquiry, question, or instruction to send" },
-            images: { type: "array", items: { type: "string" }, description: "Optional array of local image file paths or base64 data URIs to analyze" },
-            target: { type: "string", enum: ["gemini", "chatgpt"], description: "AI service target (default 'gemini')" },
-            accountSlot: { type: "number", description: "Account slot index (default 0)" },
-            timeoutSeconds: { type: "number", description: "Timeout in seconds (default 120)" }
+            prompt: { type: "string", description: "The question or instruction" },
+            images: { type: "array", items: { type: "string" }, description: "Image file paths or data URIs to analyze" },
+            target: { type: "string", enum: ["gemini", "chatgpt"], description: "Default 'gemini'" },
+            accountSlot: { type: "number", description: "Account slot (default 0)" },
+            timeoutSeconds: { type: "number", description: "Default 120" }
           },
           required: ["prompt"]
         }
       },
       {
         name: "mythic_bei_editor_action",
-        description: "Opens Nano Banana 3's interactive image editor in Gemini Web via BEI for surgical edits (object isolation, brush masking, layer split, transparent cutout, HEX recoloring) at $0 API cost. Slower (~35-90s) than mythic_bei_generate; use only when localized pixel/layer control is needed.",
+        description: "Runs a Gemini web image-editor action via BEI (object isolation, brush edit, layer split, transparent cutout, HEX recolor). Slower (~35-90s) than mythic_bei_generate; use only for localized edits.",
         inputSchema: {
           type: "object",
           properties: {
-            action: { type: "string", enum: ["isolate_object", "brush_edit", "split_layers", "transparent_cutout", "recolor_hex"], description: "Interactive Nano Banana 3 editor action" },
-            image: { type: "string", description: "Optional local file path or base64 data URI (uses latest image in active chat if omitted)" },
-            prompt: { type: "string", description: "Edit instruction (supports HEX codes e.g. #9333EA and exact font names)" },
-            coordinates: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } }, description: "Normalized [0..1] tap coordinates for object isolation" },
-            maskStrokes: { type: "array", description: "Array of normalized [0..1] point arrays for brush masking" },
-            hexColor: { type: "string", description: "Optional HEX color code (e.g. #00FFFF) for recoloring" },
-            accountSlot: { type: "number", description: "Account slot index (default 0)" },
-            timeoutSeconds: { type: "number", description: "Timeout in seconds (default 180)" }
+            action: { type: "string", enum: ["isolate_object", "brush_edit", "split_layers", "transparent_cutout", "recolor_hex"], description: "Editor action" },
+            image: { type: "string", description: "Image file path or data URI (default: latest image in the active chat)" },
+            prompt: { type: "string", description: "Edit instruction (HEX codes and font names are supported)" },
+            coordinates: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } }, description: "Normalized 0-1 tap point for isolate_object" },
+            maskStrokes: {
+              type: "array",
+              description: "Brush strokes for brush_edit: each stroke is an array of normalized 0-1 points",
+              items: { type: "array", items: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } }, required: ["x", "y"] } }
+            },
+            hexColor: { type: "string", description: "HEX color for recolor_hex, e.g. '#00FFFF'" },
+            target: { type: "string", enum: ["gemini"], description: "Only Gemini has the editor" },
+            accountSlot: { type: "number", description: "Account slot (default 0)" },
+            timeoutSeconds: { type: "number", description: "Default 180" }
           },
           required: ["action"]
         }
@@ -2297,99 +2319,215 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     ]
   };
 });
+var TOOL_ALIASES = {
+  launch_web_ui: "mythic_launch_server",
+  batch_studio_generate: "mythic_batch_generate"
+};
+var CHIBI_BY_RATIO = { "1:1": "micro_2h", "1:2": "chibi_3h", "1:4": "deformed_4h" };
+var BIOLOGICAL_ERASER_LINE = `
+BIOLOGICAL ERASER: no body at all. No face, eyes, skin, hair, hands or neck; render the equipment or clothing as a hollow ghost asset.
+`;
+var fileSizeLabel = (filePath) => {
+  try {
+    return `${(fs2.statSync(filePath).size / (1024 * 1024)).toFixed(2)} MB`;
+  } catch {
+    return "unknown size";
+  }
+};
+function buildGenerationPrompt(args) {
+  const wantTransparent = Boolean(args.transparentBackground || args.cleanBackground);
+  const genMode = args.mode || "image";
+  if (args.rawPrompt) return { prompt: args.prompt, wantTransparent, genMode };
+  const activeContext = getActiveGameContext();
+  const effectiveStyle = resolveProjectArtStyle(args.style);
+  const bgConfig = wantTransparent ? { mode: "transparent", color: "#FFFFFF", allowTransparency: true } : defaultBgConfig;
+  const MODE_PREFIX = {
+    gif: "Create an animated GIF: ",
+    animate: "Animate this image as a short looping GIF: ",
+    restyle: "Restyle this image: ",
+    design: "Create a design: ",
+    visualize: "Visualize: "
+  };
+  let prompt = args.prompt;
+  if (genMode !== "image") {
+    prompt = (MODE_PREFIX[genMode] || "") + args.prompt;
+    if (effectiveStyle) prompt += `
+Style: ${effectiveStyle.replace(/^,\s*/, "")}`;
+  } else if (!args.prompt.includes("SUBJECT:")) {
+    prompt = buildIllustrationPrompt(args.prompt, activeContext, effectiveStyle, bgConfig, []).textPrompt;
+  } else if (effectiveStyle && !args.prompt.includes("STYLE:")) {
+    prompt += `
+STYLE: ${effectiveStyle.replace(/^,\s*/, "")}
+`;
+  }
+  if (wantTransparent && args.prompt.includes("SUBJECT:")) {
+    prompt += `
+BACKGROUND: isolate the subject on a perfectly flat white (#FFFFFF) background, no shadows, gradients or scenery.
+`;
+  }
+  return { prompt, wantTransparent, genMode };
+}
+async function runBEIGeneration(args, prompt, wantTransparent, genMode) {
+  const projectConfig = getProjectConfig();
+  const beiRes = await generateWithBEI({
+    prompt,
+    aspectRatio: validateAspectRatio(args.aspectRatio),
+    target: args.target || "gemini",
+    accountSlot: args.accountSlot !== void 0 ? args.accountSlot : projectConfig.preferredSlot,
+    preferredEmail: args.preferredEmail || projectConfig.preferredEmail,
+    slotIsDefault: args.accountSlot === void 0,
+    emailIsDefault: !args.preferredEmail,
+    images: args.images || [],
+    quality: args.quality || "ultra_original",
+    dispatchMode: args.dispatchMode || "single",
+    chatSessionMode: args.chatSessionMode || "same_chat",
+    mode: genMode,
+    timeoutSeconds: args.timeoutSeconds || 480,
+    // Only explicit cutout requests get the extension's Character Cutout directive.
+    cutout: wantTransparent
+  });
+  const formattedPath = beiRes.filePath.replace(/\\/g, "/");
+  const fileName = path2.basename(beiRes.filePath);
+  const meta = beiRes.metadata || {};
+  const lines = [
+    `IMAGE GENERATED SUCCESSFULLY VIA BEI!`,
+    `Image saved to: ${beiRes.filePath} (${fileSizeLabel(beiRes.filePath)})`,
+    `Job ID: ${beiRes.jobId}`,
+    `Mode: ${genMode}`,
+    meta.chatName ? `Active Chat: ${meta.chatName}` : "",
+    meta.email ? `Account: ${meta.email}${meta.tier ? ` (${meta.tier})` : ""}` : "",
+    `Quality: ${args.quality || "ultra_original"}`,
+    `Aspect Ratio: ${validateAspectRatio(args.aspectRatio)}`,
+    wantTransparent ? "Background: isolated on flat white for cutout" : "",
+    "",
+    `Please embed this image for the user, AND provide a clickable markdown link [${fileName}](file:///${formattedPath}) so they can easily open it!`
+  ];
+  return { content: [{ type: "text", text: lines.filter((l, i) => l !== "" || i === lines.length - 2).join("\n") }] };
+}
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   try {
-    const args = request.params.arguments;
-    const name = request.params.name;
-    let result = "";
-    let isImageGen = true;
-    let aspectRatio = "1:1";
-    if (name === "prepare_illustration_prompt") {
-      let bgMode = args.backgroundMode || "transparent";
-      if (bgMode === "AI Decides" || bgMode === "scene") bgMode = "scene";
-      const bgConfig = {
-        mode: bgMode,
-        color: args.backgroundColor
-      };
-      const chibiConfig = args.chibiMode ? { enabled: true, headSize: 2, bodyPlumpness: 1.5, limbStubbiness: 0.8, enableSparkles: false } : void 0;
-      let mappedChibiProportion = void 0;
-      if (args.chibiMode && args.chibiRatio) {
-        if (args.chibiRatio === "1:1") mappedChibiProportion = "micro_2h";
-        if (args.chibiRatio === "1:2") mappedChibiProportion = "chibi_3h";
-        if (args.chibiRatio === "1:4") mappedChibiProportion = "deformed_4h";
-      } else if (args.chibiMode) {
-        mappedChibiProportion = "chibi_3h";
-      }
-      let characterTool = void 0;
-      if (args.characterPose || args.lookTarget) {
-        characterTool = {
-          enabled: true,
-          poseDescription: args.characterPose || "",
-          lookTarget: typeof args.lookTarget === "object" ? args.lookTarget : null
-        };
-      }
-      let promptToBuild = args.prompt;
-      if (args.expression) {
-        promptToBuild += ` with a ${args.expression} facial expression`;
-      }
-      if (typeof args.lookTarget === "string") {
-        promptToBuild += `, looking ${args.lookTarget}`;
+    const args = request.params.arguments || {};
+    const name = TOOL_ALIASES[request.params.name] || request.params.name;
+    if (name.startsWith("prepare_")) {
+      if (name !== "prepare_extract_clothes_prompt" && name !== "prepare_card_suggestions_prompt" && (typeof args.prompt !== "string" || !args.prompt.trim())) {
+        throw new Error("'prompt' is required.");
       }
       const activeContext = getActiveGameContext();
-      const effectiveStyle = resolveProjectArtStyle(args.style);
-      const built = buildIllustrationPrompt(
-        promptToBuild,
-        activeContext,
-        effectiveStyle,
-        bgConfig,
-        [],
-        void 0,
-        void 0,
-        mappedChibiProportion,
-        chibiConfig,
-        args.viewpoint,
-        args.noCharacters,
-        args.framing,
-        characterTool
-      );
-      result = built.textPrompt;
-      if (args.biologicalEraser) {
-        result += `
-[STRICT NEGATIVE CONSTRAINT - BIOLOGICAL ERASER]: ZERO BIOLOGICAL MATTER. Erase the character completely. NO face, NO eyes, NO skin, NO hair, NO hands, NO neck. Render the equipment, armor, or clothing as a hollow void / ghost asset floating in 3D space.
-`;
+      const style = () => resolveProjectArtStyle(args.style || args.styleSnippet);
+      let result = "";
+      let aspectRatio = "1:1";
+      let note = "";
+      if (name === "prepare_illustration_prompt") {
+        const bgConfig = { mode: toBgMode(args.backgroundMode), color: args.backgroundColor || "#FFFFFF" };
+        const mappedChibiProportion = args.chibiMode ? CHIBI_BY_RATIO[args.chibiRatio] || "chibi_3h" : void 0;
+        const characterTool = args.characterPose ? { enabled: true, poseDescription: args.characterPose, lookTarget: null } : void 0;
+        let promptToBuild = args.prompt;
+        if (args.expression) promptToBuild += ` with a ${args.expression} facial expression`;
+        if (typeof args.lookTarget === "string" && args.lookTarget.trim()) promptToBuild += `, looking ${args.lookTarget.trim()}`;
+        result = buildIllustrationPrompt(
+          promptToBuild,
+          activeContext,
+          style(),
+          bgConfig,
+          [],
+          void 0,
+          void 0,
+          mappedChibiProportion,
+          void 0,
+          args.viewpoint,
+          args.noCharacters,
+          args.framing,
+          characterTool
+        ).textPrompt;
+        if (args.biologicalEraser) result += BIOLOGICAL_ERASER_LINE;
+        aspectRatio = validateAspectRatio(args.aspectRatio);
+        if (bgConfig.mode === "transparent") note = "It targets a flat white cutout background: also pass transparentBackground: true.";
+      } else if (name === "prepare_ui_reimagine_prompt") {
+        result = buildUIReimaginePrompt(args.prompt, activeContext, style(), Boolean(args.changeBackground), args.uiMood, void 0, void 0, args.uiArchetype, args.uiMaterial, Boolean(args.lockPositions));
+        aspectRatio = validateAspectRatio(args.aspectRatio || "16:9");
+        note = "Pass the UI screenshot in images.";
+      } else if (name === "prepare_clothes_prompt") {
+        const clothesParams = {
+          renderMode: args.renderMode === "asset" ? "asset" : "model",
+          layout: args.layout === "spread" ? "spread" : "assembled",
+          lockPose: args.lockPose ?? true,
+          framing: args.framing || "full_shot"
+        };
+        const bgConfig = { mode: toBgMode(args.backgroundMode), color: "#FFFFFF" };
+        result = buildClothesPrompt(args.prompt, activeContext, style(), bgConfig, [], void 0, clothesParams).textPrompt;
+        aspectRatio = validateAspectRatio(args.aspectRatio);
+      } else if (name === "prepare_map_grid_prompt") {
+        const clamp = (n, d) => Math.min(64, Math.max(1, Math.round(Number(n) || d)));
+        const mapConfig = {
+          enabled: true,
+          viewMode: args.viewMode === "top-down" ? "top-down" : "isometric",
+          preset: "custom",
+          gridWidth: clamp(args.gridWidth, 10),
+          gridHeight: clamp(args.gridHeight, 10),
+          cellSize: 64,
+          primaryColor: args.primaryColor || "#4CAF50",
+          accentColor: "#388E3C",
+          shadowIntensity: 50,
+          lightDirection: "top-left",
+          detailDensity: "medium",
+          decorationLevel: "medium",
+          transparentBackground: true
+        };
+        result = buildMapGridPrompt(args.prompt, activeContext, style(), mapConfig);
+        aspectRatio = validateAspectRatio(args.aspectRatio || "16:9");
+      } else if (name === "prepare_pose_studio_prompt") {
+        const joints = Array.isArray(args.joints) ? args.joints.filter((j) => j && typeof j.name === "string" && isFinite(j.x) && isFinite(j.y)).map((j) => ({ name: j.name, x: Math.min(100, Math.max(0, Number(j.x))), y: Math.min(100, Math.max(0, Number(j.y))) })) : [];
+        const bgConfig = { mode: toBgMode(args.backgroundMode), color: "#FFFFFF" };
+        result = buildPoseStudioPrompt(args.prompt, activeContext, style(), bgConfig, [], { joints }).textPrompt;
+        aspectRatio = validateAspectRatio(args.aspectRatio);
+      } else if (name === "prepare_frame_prompt") {
+        if (!Array.isArray(args.elements)) throw new Error("'elements' must be an array of strings.");
+        result = buildFramePrompt(args.prompt, activeContext, style(), args.elements);
+        aspectRatio = validateAspectRatio(args.aspectRatio || "2:3");
+      } else if (name === "prepare_background_asset_prompt") {
+        result = buildBackgroundAssetPrompt(args.prompt, activeContext, style(), args.patternType || "scene");
+        aspectRatio = validateAspectRatio(args.aspectRatio || "16:9");
+      } else if (name === "prepare_extract_clothes_prompt") {
+        const bg = { mode: toBgMode(args.backgroundMode), color: args.backgroundColor || "#FFFFFF" };
+        result = buildExtractClothesPrompt(activeContext, bg);
+        note = "Pass the character image in images.";
+      } else if (name === "prepare_sprite_sheet_prompts") {
+        const frameCount = Math.round(Number(args.frameCount));
+        if (!(frameCount >= 1 && frameCount <= 32)) throw new Error("'frameCount' must be between 1 and 32.");
+        return { content: [{ type: "text", text: formatTextInstruction(buildSpriteSheetPromptsPrompt(args.prompt, frameCount, activeContext)) }] };
+      } else if (name === "prepare_card_suggestions_prompt") {
+        if (typeof args.artPrompt !== "string" || !args.artPrompt.trim()) throw new Error("'artPrompt' is required.");
+        return { content: [{ type: "text", text: formatTextInstruction(buildCardSuggestionsPrompt(args.artPrompt, args.currentName || "New Card")) }] };
+      } else {
+        throw new Error(`Unknown tool: ${request.params.name}`);
       }
-      aspectRatio = args.aspectRatio || "1:1";
-    } else if (name === "batch_studio_generate") {
-      const subjects = args.subjects || [];
-      const variations = args.variations || [];
-      let bgMode = args.backgroundMode || "transparent";
-      if (bgMode === "AI Decides" || bgMode === "scene") bgMode = "scene";
-      const bgConfig = {
-        mode: bgMode,
-        color: args.backgroundColor
-      };
-      const outDir = path2.join(process.cwd(), "outputs", "batch");
+      return { content: [{ type: "text", text: formatPreparedImagePrompt(result, aspectRatio, note) }] };
+    }
+    if (name === "mythic_batch_generate") {
+      const subjects = Array.isArray(args.subjects) ? args.subjects.filter((x) => typeof x === "string" && x.trim()) : [];
+      const variations = Array.isArray(args.variations) ? args.variations.filter((x) => typeof x === "string" && x.trim()) : [];
+      if (subjects.length === 0 || variations.length === 0) throw new Error("'subjects' and 'variations' must be non-empty string arrays.");
+      if (subjects.length * variations.length > 20) throw new Error(`That is ${subjects.length * variations.length} images; the limit is 20 per call.`);
+      const ratio = validateAspectRatio(args.aspectRatio);
+      const bgConfig = { mode: toBgMode(args.backgroundMode), color: args.backgroundColor || "#FFFFFF" };
+      const outDir = path2.join(mythicRoot(), "outputs", "batch");
       if (!fs2.existsSync(outDir)) fs2.mkdirSync(outDir, { recursive: true });
-      let resultsLog = `BATCH GENERATION COMPLETE!
+      const [rw, rh] = ratio.split(":").map(Number);
+      const width = rw >= rh ? 1024 : Math.round(1024 * rw / rh);
+      const height = rh >= rw ? 1024 : Math.round(1024 * rh / rw);
+      const activeContext = getActiveGameContext();
+      const effectiveStyle = resolveProjectArtStyle(args.style);
+      let resultsLog = `BATCH GENERATION (pollinations.ai) COMPLETE
 
 `;
       for (const subject of subjects) {
         for (const variation of variations) {
-          const isChibi = variation.toLowerCase() === "chibi";
-          let mappedChibiProportion = void 0;
-          let chibiConfig = void 0;
-          if (isChibi) {
-            chibiConfig = { headSize: 2, bodyPlumpness: 1.5, limbStubbiness: 0.8, enableSparkles: false };
-            if (args.chibiRatio === "1:1") mappedChibiProportion = "micro_2h";
-            else if (args.chibiRatio === "1:4") mappedChibiProportion = "deformed_4h";
-            else mappedChibiProportion = "chibi_3h";
-          }
-          let framing = void 0;
-          if (variation.toLowerCase() === "full-body" || variation.toLowerCase() === "full body") framing = "full-body";
-          if (variation.toLowerCase() === "waist-up" || variation.toLowerCase() === "waist up") framing = "waist-up";
-          const activeContext = getActiveGameContext();
-          const effectiveStyle = resolveProjectArtStyle(args.style);
-          const built = buildIllustrationPrompt(
+          const v = variation.toLowerCase().trim().replace(/[\s-]+/g, "_");
+          const isChibi = v === "chibi";
+          const legacy = { full_body: "full_shot", waist_up: "medium_shot", bust: "bust_shot", head_only: "close_up" };
+          const framing = isChibi ? void 0 : legacy[v] || (FRAMINGS.includes(v) ? v : void 0);
+          const chibiProportion = isChibi ? CHIBI_BY_RATIO[args.chibiRatio] || "chibi_3h" : void 0;
+          const promptStr = buildIllustrationPrompt(
             subject,
             activeContext,
             effectiveStyle,
@@ -2397,40 +2535,25 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             [],
             void 0,
             void 0,
-            mappedChibiProportion,
-            chibiConfig,
+            chibiProportion,
+            void 0,
             void 0,
             false,
-            framing
-          );
-          const promptStr = built.textPrompt;
-          const ratio = args.aspectRatio || "1:1";
-          let width = 1024;
-          let height = 1024;
-          if (ratio === "16:9") {
-            height = 576;
-          }
-          if (ratio === "9:16") {
-            width = 576;
-          }
-          if (ratio === "3:4") {
-            width = 768;
-            height = 1024;
-          }
-          if (ratio === "4:3") {
-            width = 1024;
-            height = 768;
-          }
-          const encodedPrompt = encodeURIComponent(promptStr);
-          const url = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=${width}&height=${height}&nologo=true&enhance=false`;
+            framing,
+            framing ? { enabled: true } : void 0
+          ).textPrompt;
+          const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(promptStr)}?width=${width}&height=${height}&nologo=true&enhance=false`;
           const cleanSubject = subject.replace(/[^a-z0-9]/gi, "_").substring(0, 20);
-          const fileName = `batch_${cleanSubject}_${variation}_${Date.now()}.jpg`;
-          const filePath = path2.join(outDir, fileName);
           try {
-            const response = await fetch(url);
-            const arrayBuffer = await response.arrayBuffer();
-            fs2.writeFileSync(filePath, Buffer.from(arrayBuffer));
-            resultsLog += `[SUCCESS] ${subject} (${variation}) -> [link](file:///${filePath.replace(/\\/g, "/")})
+            const response = await fetch(url, { signal: AbortSignal.timeout(12e4) });
+            const contentType = response.headers.get("content-type") || "";
+            if (!response.ok || !contentType.startsWith("image/")) {
+              throw new Error(`HTTP ${response.status}${contentType ? ` (${contentType})` : ""}`);
+            }
+            const ext = contentType.includes("png") ? "png" : contentType.includes("webp") ? "webp" : "jpg";
+            const filePath = path2.join(outDir, `batch_${cleanSubject}_${v}_${Date.now()}.${ext}`);
+            fs2.writeFileSync(filePath, Buffer.from(await response.arrayBuffer()));
+            resultsLog += `[SUCCESS] ${subject} (${variation}) -> [${path2.basename(filePath)}](file:///${filePath.replace(/\\/g, "/")})
 `;
           } catch (e) {
             resultsLog += `[FAILED] ${subject} (${variation}) -> ${e.message}
@@ -2443,13 +2566,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const status = await checkMythicStatus();
       const accountsList = status.accounts && status.accounts.length > 0 ? status.accounts.map((a) => `\u2022 Slot ${a.slot}: ${a.email || "Google Account"}`).join("\n") : "\u2022 No accounts discovered yet in Chrome";
       const tabsList = status.tabs && status.tabs.length > 0 ? status.tabs.map((t) => `\u2022 Tab #${t.tabId} (${t.target}): ${t.title || t.url} [${t.email || "Active"}]`).join("\n") : "\u2022 No active Gemini/ChatGPT tabs open in Chrome";
-      const responseText = `\u26A1 MYTHICFRAME ENGINE STATUS
+      const webLine = status.webServerReachable ? `ONLINE (${status.serverUrl})` : status.bridgeRunning ? `NOT ANSWERING on ${status.serverUrl} (the bridge is up, so generation still works)` : `OFFLINE (use 'mythic_launch_server')`;
+      const responseText = `MYTHICFRAME ENGINE STATUS (v${MCP_VERSION})
 
-Web Server: ${status.serverRunning ? `ONLINE (http://localhost:3488)` : `OFFLINE (use 'mythic_launch_server')`}
+Web Server: ${webLine}
 BEI Extension Bridge: ${status.bridgeRunning ? `ONLINE (Port ${status.bridgePort})` : `OFFLINE`}
-BEI Extension Client: ${status.beiConnected ? `CONNECTED` : `NOT CONNECTED (open Chrome tab with extension)`}
+BEI Extension Client: ${status.beiConnected ? `CONNECTED` : `NOT CONNECTED (open Chrome with the extension)`}
 Gemini API Key: ${status.hasGeminiApiKey ? `CONFIGURED` : `NOT CONFIGURED (optional with BEI)`}
-Available Generation Engines: ${status.availableEngines.join(", ")}
+Available Generation Engines: ${status.availableEngines.join(", ") || "none"}
 
 Discovered Accounts:
 ${accountsList}
@@ -2466,20 +2590,16 @@ ${status.recurringIssues.map((i) => `- ${i}`).join("\n")}
       return { content: [{ type: "text", text: responseText }] };
     } else if (name === "mythic_launch_server") {
       const res = await launchMythicServer();
-      return { content: [{ type: "text", text: res.message }] };
+      return { content: [{ type: "text", text: res.message }], isError: !res.success };
     } else if (name === "mythic_open_tab") {
-      const target = args.target || "gemini";
-      const slot = args.accountSlot ?? 0;
-      const res = await openBEITab(target, slot);
-      return { content: [{ type: "text", text: res.message }] };
+      const res = await openBEITab(args.target || "gemini", args.accountSlot ?? 0);
+      return { content: [{ type: "text", text: res.message }], isError: !res.success };
     } else if (name === "mythic_scan_accounts") {
       const res = await scanBEIAccounts();
-      return { content: [{ type: "text", text: res.message }] };
+      return { content: [{ type: "text", text: res.message }], isError: !res.success };
     } else if (name === "mythic_set_active_tab") {
-      const target = args.target || "gemini";
-      const slot = args.accountSlot ?? 0;
-      const res = await setActiveBEITab(target, slot);
-      return { content: [{ type: "text", text: res.message }] };
+      const res = await setActiveBEITab(args.target || "gemini", args.accountSlot ?? 0);
+      return { content: [{ type: "text", text: res.message }], isError: !res.success };
     } else if (name === "mythic_switch_and_verify_tab") {
       const target = args.target || "gemini";
       const slot = args.accountSlot ?? 0;
@@ -2521,7 +2641,7 @@ HARVESTED IMAGE SAVED TO DISK:
     } else if (name === "mythic_fetch_library_assets") {
       const target = args.target || "gemini";
       const slot = args.accountSlot ?? 0;
-      const limit = args.limit ?? 5;
+      const limit = Math.min(50, Math.max(1, Math.round(Number(args.limit) || 5)));
       const res = await fetchBEILibraryAssets(target, slot, Math.max(limit, 10));
       if (!res.success) {
         return { content: [{ type: "text", text: `Failed to fetch library assets: ${res.message}` }], isError: true };
@@ -2561,198 +2681,29 @@ ${downloadSection}`;
       });
       return { content: [{ type: "text", text }] };
     } else if (name === "mythic_bei_generate") {
-      let promptToSend = args.prompt;
-      const activeContext = getActiveGameContext();
-      const effectiveStyle = resolveProjectArtStyle(args.style);
-      const wantTransparent = Boolean(args.transparentBackground || args.cleanBackground);
-      const effectiveBgConfig = wantTransparent ? { mode: "transparent", color: "#FFFFFF", allowTransparency: true } : defaultBgConfig;
-      const genMode = args.mode || "image";
-      const MODE_PREFIX = {
-        gif: "Create an animated GIF: ",
-        animate: "Animate this image as a short looping GIF: ",
-        restyle: "Restyle this image: ",
-        design: "Create a design: ",
-        visualize: "Visualize: "
-      };
-      if (genMode !== "image") {
-        promptToSend = (MODE_PREFIX[genMode] || "") + args.prompt;
-        if (effectiveStyle) promptToSend += `
-Style: ${effectiveStyle.replace(/^,\s*/, "")}`;
-      } else if (!args.prompt.includes("SUBJECT:")) {
-        const built = buildIllustrationPrompt(args.prompt, activeContext, effectiveStyle, effectiveBgConfig, []);
-        promptToSend = built.textPrompt;
-      } else if (effectiveStyle && !args.prompt.includes("STYLE:")) {
-        promptToSend += `
-STYLE: ${effectiveStyle.replace(/^,\s*/, "")}
-`;
-      }
-      if (wantTransparent && !promptToSend.includes("[MANDATORY ISOLATION]")) {
-        promptToSend += `
-[MANDATORY ISOLATION]: Render standalone character cleanly centered on an absolute flat white background (#FFFFFF) with high contrast for alpha cutout. No shadows, no gradients, no scenery.
-`;
-      }
-      const projectConfig = getProjectConfig();
-      const effectiveEmail = args.preferredEmail || projectConfig.preferredEmail;
-      const effectiveSlot = args.accountSlot !== void 0 ? args.accountSlot : projectConfig.preferredSlot;
-      const beiRes = await generateWithBEI({
-        prompt: promptToSend,
-        aspectRatio: args.aspectRatio || "1:1",
-        target: args.target || "gemini",
-        accountSlot: effectiveSlot,
-        preferredEmail: effectiveEmail,
-        slotIsDefault: args.accountSlot === void 0,
-        emailIsDefault: !args.preferredEmail,
-        images: args.images || [],
-        quality: args.quality || "ultra_original",
-        dispatchMode: args.dispatchMode || "single",
-        chatSessionMode: args.chatSessionMode || "same_chat",
-        mode: genMode,
-        timeoutSeconds: args.timeoutSeconds || 480
-      });
-      const formattedPath = beiRes.filePath.replace(/\\/g, "/");
-      const fileName = path2.basename(beiRes.filePath);
-      let sizeMB = "";
-      try {
-        const stats = fs2.statSync(beiRes.filePath);
-        sizeMB = ` (${(stats.size / (1024 * 1024)).toFixed(2)} MB)`;
-      } catch (e) {
-      }
-      const meta = beiRes.metadata || {};
-      const chatInfo = meta.chatName ? `Active Chat: ${meta.chatName}
-` : "";
-      const accountInfo = meta.email ? `Account: ${meta.email}${meta.tier ? ` (${meta.tier})` : ""}
-` : "";
-      return {
-        content: [{
-          type: "text",
-          text: `IMAGE GENERATED SUCCESSFULLY VIA BEI!
-Image saved to: ${beiRes.filePath}${sizeMB}
-Job ID: ${beiRes.jobId}
-Mode: ${genMode}
-${chatInfo}${accountInfo}Quality: ${args.quality || "ultra_original"}
-File Size: ${sizeMB.trim() || "Unknown"}
-${wantTransparent ? "Background: Isolated on flat key for transparent cutout\n" : ""}
-Please embed this image for the user, AND provide a clickable markdown link [${fileName}](file:///${formattedPath}) so they can easily open it!`
-        }]
-      };
+      if (typeof args.prompt !== "string" || !args.prompt.trim()) throw new Error("'prompt' is required.");
+      const { prompt, wantTransparent, genMode } = buildGenerationPrompt(args);
+      return await runBEIGeneration(args, prompt, wantTransparent, genMode);
     } else if (name === "mythic_smart_generate") {
+      if (typeof args.prompt !== "string" || !args.prompt.trim()) throw new Error("'prompt' is required.");
       const engineChoice = args.engine || "auto";
-      let promptToSend = args.prompt;
-      const activeContext = getActiveGameContext();
-      const effectiveStyle = resolveProjectArtStyle(args.style);
-      const wantTransparent = Boolean(args.transparentBackground || args.cleanBackground);
-      const effectiveBgConfig = wantTransparent ? { mode: "transparent", color: "#FFFFFF", allowTransparency: true } : defaultBgConfig;
-      if (!args.prompt.includes("SUBJECT:")) {
-        const built = buildIllustrationPrompt(args.prompt, activeContext, effectiveStyle, effectiveBgConfig, []);
-        promptToSend = built.textPrompt;
-      } else if (effectiveStyle && !args.prompt.includes("STYLE:")) {
-        promptToSend += `
-STYLE: ${effectiveStyle.replace(/^,\s*/, "")}
-`;
-      }
-      if (wantTransparent && !promptToSend.includes("[MANDATORY ISOLATION]")) {
-        promptToSend += `
-[MANDATORY ISOLATION]: Render standalone character cleanly centered on an absolute flat white background (#FFFFFF) with high contrast for alpha cutout. No shadows, no gradients, no scenery.
-`;
-      }
+      const { prompt, wantTransparent, genMode } = buildGenerationPrompt(args);
+      validateAspectRatio(args.aspectRatio);
       if (engineChoice === "prompt-only") {
-        return { content: [{ type: "text", text: formatTextInstruction(promptToSend) }] };
+        return { content: [{ type: "text", text: formatPreparedImagePrompt(prompt, validateAspectRatio(args.aspectRatio)) }] };
       }
-      const projectConfig = getProjectConfig();
-      const effectiveEmail = args.preferredEmail || projectConfig.preferredEmail;
-      const effectiveSlot = args.accountSlot !== void 0 ? args.accountSlot : projectConfig.preferredSlot;
       if (engineChoice === "bei") {
-        const beiRes = await generateWithBEI({
-          prompt: promptToSend,
-          aspectRatio: args.aspectRatio || "1:1",
-          target: args.target || "gemini",
-          accountSlot: effectiveSlot,
-          preferredEmail: effectiveEmail,
-          slotIsDefault: args.accountSlot === void 0,
-          emailIsDefault: !args.preferredEmail,
-          quality: args.quality || "ultra_original",
-          dispatchMode: args.dispatchMode || "single",
-          chatSessionMode: args.chatSessionMode || "same_chat",
-          images: args.images || []
-        });
-        const formattedPath = beiRes.filePath.replace(/\\/g, "/");
-        const fileName = path2.basename(beiRes.filePath);
-        let sizeMB = "";
-        try {
-          const stats = fs2.statSync(beiRes.filePath);
-          sizeMB = ` (${(stats.size / (1024 * 1024)).toFixed(2)} MB)`;
-        } catch (e) {
-        }
-        const meta = beiRes.metadata || {};
-        const chatInfo = meta.chatName ? `
-Active Chat: ${meta.chatName}` : "";
-        const accountInfo = meta.email ? `
-Account: ${meta.email}${meta.tier ? ` (${meta.tier})` : ""}` : "";
-        return {
-          content: [{
-            type: "text",
-            text: `IMAGE GENERATED SUCCESSFULLY VIA BEI!
-
-Image saved to: ${beiRes.filePath}${sizeMB}
-Job ID: ${beiRes.jobId}${chatInfo}${accountInfo}
-Quality: ${args.quality || "ultra_original"}
-File Size: ${sizeMB.trim() || "Unknown"}
-Dispatch Mode: ${args.dispatchMode || "single"}
-
-Please embed this image for the user, AND provide a clickable markdown link [${fileName}](file:///${formattedPath}) so they can easily open it!`
-          }]
-        };
+        return await runBEIGeneration(args, prompt, wantTransparent, genMode);
       }
       if (engineChoice === "gemini-api") {
-        const resText = await executeImageGeneration(promptToSend, args.aspectRatio || "1:1", "mythic_smart", args.geminiApiKey);
-        return { content: [{ type: "text", text: resText }] };
+        return { content: [{ type: "text", text: await executeImageGeneration(prompt, validateAspectRatio(args.aspectRatio), "mythic_smart", args.geminiApiKey) }] };
       }
       const status = await checkMythicStatus();
       if (status.beiConnected && status.tabs.some((t) => t.target === "gemini" || t.target === "chatgpt")) {
-        const beiRes = await generateWithBEI({
-          prompt: promptToSend,
-          aspectRatio: args.aspectRatio || "1:1",
-          target: args.target || "gemini",
-          accountSlot: effectiveSlot,
-          preferredEmail: effectiveEmail,
-          slotIsDefault: args.accountSlot === void 0,
-          emailIsDefault: !args.preferredEmail,
-          quality: args.quality || "ultra_original",
-          dispatchMode: args.dispatchMode || "single",
-          chatSessionMode: args.chatSessionMode || "same_chat",
-          images: args.images || []
-        });
-        const formattedPath = beiRes.filePath.replace(/\\/g, "/");
-        const fileName = path2.basename(beiRes.filePath);
-        let sizeMB = "";
-        try {
-          const stats = fs2.statSync(beiRes.filePath);
-          sizeMB = ` (${(stats.size / (1024 * 1024)).toFixed(2)} MB)`;
-        } catch (e) {
-        }
-        const meta = beiRes.metadata || {};
-        const chatInfo = meta.chatName ? `
-Active Chat: ${meta.chatName}` : "";
-        const accountInfo = meta.email ? `
-Account: ${meta.email}${meta.tier ? ` (${meta.tier})` : ""}` : "";
-        return {
-          content: [{
-            type: "text",
-            text: `IMAGE GENERATED SUCCESSFULLY VIA BEI!
-
-Image saved to: ${beiRes.filePath}${sizeMB}
-Job ID: ${beiRes.jobId}${chatInfo}${accountInfo}
-Quality: ${args.quality || "ultra_original"}
-File Size: ${sizeMB.trim() || "Unknown"}
-Dispatch Mode: ${args.dispatchMode || "single"}
-
-Please embed this image for the user, AND provide a clickable markdown link [${fileName}](file:///${formattedPath}) so they can easily open it!`
-          }]
-        };
+        return await runBEIGeneration(args, prompt, wantTransparent, genMode);
       }
       if (args.geminiApiKey || status.hasGeminiApiKey) {
-        const resText = await executeImageGeneration(promptToSend, args.aspectRatio || "1:1", "mythic_smart", args.geminiApiKey);
-        return { content: [{ type: "text", text: resText }] };
+        return { content: [{ type: "text", text: await executeImageGeneration(prompt, validateAspectRatio(args.aspectRatio), "mythic_smart", args.geminiApiKey) }] };
       }
       return {
         content: [{
@@ -2764,24 +2715,25 @@ ${status.summary}
 
 Options to proceed:
 1. Zero-Key BEI Route: Run 'mythic_launch_server', then open Chrome and log in at gemini.google.com.
-2. Gemini API Route: Provide 'geminiApiKey' or set it in .env.local.
-3. Prompt-only: Pass engine: 'prompt-only' to view the optimized generation prompt.`
+2. Gemini API Route: Provide 'geminiApiKey' or set GEMINI_API_KEY in .env.local.
+3. Prompt-only: Pass engine: 'prompt-only' to view the assembled prompt.`
         }],
         isError: true
       };
-    } else if (name === "launch_web_ui") {
-      const res = await launchMythicServer();
-      return { content: [{ type: "text", text: res.message }] };
     } else if (name === "mythic_get_settings") {
       const settings = await getMythicSettings();
-      let text = `\u26A1 MYTHICFRAME ACTIVE SETTINGS & CONFIGURATION
+      if (!settings.success) {
+        return { content: [{ type: "text", text: `Could not read MythicFrame settings: ${settings.error}
+Is the server running? Try mythic_status or mythic_launch_server.` }], isError: true };
+      }
+      let text = `MYTHICFRAME ACTIVE SETTINGS (v${MCP_VERSION})
 
 `;
       text += `\u2022 Bridge Status: ${settings.connected ? "CONNECTED" : "DISCONNECTED"} (Port ${settings.bridgePort})
 `;
       text += `\u2022 Studio Web UI: http://localhost:${settings.webPort}
 `;
-      text += `\u2022 Extension Version: v${settings.extensionVersion}
+      text += `\u2022 Extension Version: ${settings.extensionVersion ? `v${settings.extensionVersion}` : "not reported"}
 `;
       text += `\u2022 Active Jobs Count: ${settings.activeJobsCount}
 
@@ -2789,7 +2741,7 @@ Options to proceed:
       text += `Connected Accounts (${settings.accounts?.length || 0}):
 `;
       (settings.accounts || []).forEach((acc) => {
-        text += `  - Slot ${acc.slot}: ${acc.email} (${acc.tier || "pro"})
+        text += `  - Slot ${acc.slot}: ${acc.email} (${acc.tier || "tier unknown"})
 `;
       });
       text += `
@@ -2809,13 +2761,14 @@ Connected Browser Tabs (${settings.tabs?.length || 0}):
           coordinates: args.coordinates,
           maskStrokes: args.maskStrokes || [],
           hexColor: args.hexColor || "",
+          target: "gemini",
           accountSlot: args.accountSlot ?? 0,
           timeoutSeconds: args.timeoutSeconds || 180
         });
         return {
           content: [{
             type: "text",
-            text: `\u2705 Nano Banana 3 Editor Action (${args.action}) completed!
+            text: `Gemini Editor Action (${args.action}) completed!
 Saved File: ${res.filePath}
 Job ID: ${res.jobId}
 Elapsed: ${res.metadata?.elapsedMs ? Math.round(res.metadata.elapsedMs / 1e3) + "s" : "N/A"}`
@@ -2823,7 +2776,7 @@ Elapsed: ${res.metadata?.elapsedMs ? Math.round(res.metadata.elapsedMs / 1e3) + 
         };
       } catch (err) {
         return {
-          content: [{ type: "text", text: `\u274C Nano Banana 3 Editor Action Failed: ${err.message}` }],
+          content: [{ type: "text", text: `Gemini Editor Action failed: ${err.message}` }],
           isError: true
         };
       }
@@ -2878,33 +2831,12 @@ ${res.text}`
 ${res.text}`
         }]
       };
-    } else if (name === "prepare_ui_reimagine_prompt") {
-      result = buildUIReimaginePrompt(args.prompt, defaultGameContext, args.styleSnippet || "", true, args.uiMood, void 0, void 0, args.uiArchetype, args.uiMaterial, false);
-      aspectRatio = args.aspectRatio || "16:9";
-    } else if (name === "prepare_clothes_prompt") {
-      const clothesParams = {
-        renderMode: args.renderMode === "asset" ? "asset" : "model",
-        layout: args.layout === "spread" ? "spread" : "assembled",
-        lockPose: args.lockPose ?? true,
-        framing: args.framing || "full-body"
-      };
-      const activeContext = getActiveGameContext();
-      const built = buildClothesPrompt(args.prompt, activeContext, args.styleSnippet || "", defaultBgConfig, [], void 0, clothesParams);
-      result = built.textPrompt;
     } else if (name === "mythic_list_art_styles") {
       let styles = [...ART_STYLES];
-      const projectFile = path2.join(process.cwd(), "mythic_project.json");
-      if (fs2.existsSync(projectFile)) {
-        try {
-          const proj = JSON.parse(fs2.readFileSync(projectFile, "utf8"));
-          if (Array.isArray(proj.customStyles)) {
-            styles = [...styles, ...proj.customStyles];
-          }
-        } catch (e) {
-        }
-      }
+      const custom = readProjectFile(projectFilePath()).customStyles;
+      if (Array.isArray(custom)) styles = [...styles, ...custom];
       if (args.category) {
-        styles = styles.filter((s) => s.category?.toLowerCase() === args.category.toLowerCase());
+        styles = styles.filter((s) => s.category?.toLowerCase() === String(args.category).toLowerCase());
       }
       if (args.query) {
         const q = String(args.query).toLowerCase().trim();
@@ -2912,139 +2844,62 @@ ${res.text}`
           (s) => s.id.toLowerCase().includes(q) || s.name.toLowerCase().includes(q) || (s.description || "").toLowerCase().includes(q) || (s.promptSnippet || "").toLowerCase().includes(q) || (s.category || "").toLowerCase().includes(q)
         );
       }
-      let output = `MYTHICFRAME ART STYLE LIBRARY (${styles.length} styles available${args.query ? `, matching "${args.query}"` : ""}):
+      let output = `MYTHICFRAME ART STYLE LIBRARY (${styles.length} styles${args.query ? ` matching "${args.query}"` : ""}):
 
 `;
       styles.forEach((s) => {
         output += `\u2022 ID: '${s.id}' - ${s.name} [${s.category || "General"}]
-  Description: ${s.description}
+  Description: ${s.description || ""}
   Snippet: "${s.promptSnippet}"
 
 `;
       });
       return { content: [{ type: "text", text: output }] };
     } else if (name === "mythic_apply_art_style") {
-      const projectFile = path2.join(process.cwd(), "mythic_project.json");
-      let projectData = {};
-      if (fs2.existsSync(projectFile)) {
-        try {
-          projectData = JSON.parse(fs2.readFileSync(projectFile, "utf8"));
-        } catch (e) {
-        }
-      }
-      let targetStyle = ART_STYLES.find((s) => s.id === args.styleId);
-      if (!targetStyle && args.styleId) {
-        const needle = args.styleId.toLowerCase().replace(/\s+(art\s+)?style$/, "").trim();
-        targetStyle = ART_STYLES.find(
-          (s) => s.id.toLowerCase() === needle || s.name.toLowerCase() === needle || s.id.toLowerCase().includes(needle) || s.name.toLowerCase().includes(needle)
-        );
-      }
-      if (!targetStyle && Array.isArray(projectData.customStyles)) {
-        const needle = (args.styleId || "").toLowerCase().replace(/\s+(art\s+)?style$/, "").trim();
-        targetStyle = projectData.customStyles.find(
-          (s) => s.id === args.styleId || s.id.toLowerCase() === needle || s.name.toLowerCase() === needle || s.name.toLowerCase().includes(needle)
-        );
-      }
+      const projectFile = projectFilePath();
+      const projectData = readProjectFile(projectFile);
+      const needle = String(args.styleId || "").toLowerCase().replace(/\s+(art\s+)?style$/, "").trim();
+      const pool = [...Array.isArray(projectData.customStyles) ? projectData.customStyles : [], ...ART_STYLES];
+      const targetStyle = pool.find((s) => s.id === args.styleId) || pool.find((s) => s.id.toLowerCase() === needle || s.name.toLowerCase() === needle) || pool.find((s) => s.id.toLowerCase().includes(needle) || s.name.toLowerCase().includes(needle));
       if (!targetStyle && !args.customPromptSnippet) {
         return {
-          content: [{ type: "text", text: `Style '${args.styleId}' not found in library. Use 'mythic_list_art_styles' to see valid styles.` }],
+          content: [{ type: "text", text: `Style '${args.styleId}' not found. Use 'mythic_list_art_styles' to see valid styles.` }],
           isError: true
         };
       }
       const styleName = targetStyle ? targetStyle.name : args.styleId;
-      const snippet = args.customPromptSnippet || (targetStyle ? targetStyle.promptSnippet : "");
       projectData.activeArtStyle = {
-        id: args.styleId,
+        id: targetStyle ? targetStyle.id : args.styleId,
         name: styleName,
-        promptSnippet: snippet
+        promptSnippet: args.customPromptSnippet || targetStyle.promptSnippet
       };
       fs2.writeFileSync(projectFile, JSON.stringify(projectData, null, 2), "utf8");
       return {
-        content: [{ type: "text", text: `Active art style set to '${styleName}' (ID: ${args.styleId}). All subsequent generations will incorporate this style anchor.` }]
+        content: [{ type: "text", text: `Active art style set to '${styleName}' (ID: ${projectData.activeArtStyle.id}) in ${projectFile}.` }]
       };
     } else if (name === "mythic_create_art_style") {
-      const projectFile = path2.join(process.cwd(), "mythic_project.json");
-      let projectData = {};
-      if (fs2.existsSync(projectFile)) {
-        try {
-          projectData = JSON.parse(fs2.readFileSync(projectFile, "utf8"));
-        } catch (e) {
-        }
-      }
-      if (!Array.isArray(projectData.customStyles)) {
-        projectData.customStyles = [];
-      }
-      const newStyle = {
+      if (!args.id || !args.name || !args.promptSnippet) throw new Error("'id', 'name' and 'promptSnippet' are required.");
+      const projectFile = projectFilePath();
+      const projectData = readProjectFile(projectFile);
+      if (!Array.isArray(projectData.customStyles)) projectData.customStyles = [];
+      projectData.customStyles = projectData.customStyles.filter((s) => s.id !== args.id);
+      projectData.customStyles.push({
         id: args.id,
         name: args.name,
         promptSnippet: args.promptSnippet,
         description: args.description || "",
         category: args.category || "Custom"
-      };
-      projectData.customStyles = projectData.customStyles.filter((s) => s.id !== args.id);
-      projectData.customStyles.push(newStyle);
+      });
       fs2.writeFileSync(projectFile, JSON.stringify(projectData, null, 2), "utf8");
       return {
-        content: [{ type: "text", text: `Custom art style '${args.name}' (ID: ${args.id}) created and saved to project! You can now activate it using 'mythic_apply_art_style'.` }]
+        content: [{ type: "text", text: `Custom art style '${args.name}' (ID: ${args.id}) saved to ${projectFile}. Activate it with 'mythic_apply_art_style'.` }]
       };
-    } else if (name === "prepare_map_grid_prompt") {
-      const activeContext = getActiveGameContext();
-      const effectiveStyle = resolveProjectArtStyle(args.styleSnippet || args.style);
-      const mapConfig = {
-        enabled: true,
-        viewMode: args.viewMode || "isometric",
-        preset: "custom",
-        gridWidth: 10,
-        gridHeight: 10,
-        cellSize: 64,
-        primaryColor: args.primaryColor || "#4CAF50",
-        accentColor: "#388E3C",
-        shadowIntensity: 50,
-        lightDirection: "top-left",
-        detailDensity: "medium",
-        decorationLevel: "medium",
-        transparentBackground: true
-      };
-      result = buildMapGridPrompt(args.prompt, activeContext, effectiveStyle, mapConfig);
-      aspectRatio = "16:9";
-    } else if (name === "prepare_pose_studio_prompt") {
-      const activeContext = getActiveGameContext();
-      const effectiveStyle = resolveProjectArtStyle(args.styleSnippet || args.style);
-      const mockPose = { joints: [{ name: "head", x: 50, y: 20 }, { name: "chest", x: 50, y: 40 }] };
-      const built = buildPoseStudioPrompt(args.prompt, activeContext, effectiveStyle, defaultBgConfig, [], mockPose);
-      result = built.textPrompt;
-    } else if (name === "prepare_sprite_sheet_prompts") {
-      const activeContext = getActiveGameContext();
-      result = buildSpriteSheetPromptsPrompt(args.prompt, args.frameCount, activeContext);
-      isImageGen = false;
-    } else if (name === "prepare_frame_prompt") {
-      const activeContext = getActiveGameContext();
-      const effectiveStyle = resolveProjectArtStyle(args.styleSnippet || args.style);
-      result = buildFramePrompt(args.prompt, activeContext, effectiveStyle, args.elements);
-    } else if (name === "prepare_background_asset_prompt") {
-      const activeContext = getActiveGameContext();
-      const effectiveStyle = resolveProjectArtStyle(args.styleSnippet || args.style);
-      result = buildBackgroundAssetPrompt(args.prompt, activeContext, effectiveStyle, args.patternType);
-      aspectRatio = "16:9";
-    } else if (name === "prepare_extract_clothes_prompt") {
-      const activeContext = getActiveGameContext();
-      const bg = { mode: args.backgroundMode || "transparent" };
-      result = buildExtractClothesPrompt(activeContext, bg);
-    } else if (name === "prepare_card_suggestions_prompt") {
-      result = buildCardSuggestionsPrompt(args.artPrompt, args.currentName || "New Card");
-      isImageGen = false;
     } else {
-      throw new Error(`Tool not found: ${name}`);
-    }
-    if (isImageGen) {
-      const resultText = await executeImageGeneration(result, aspectRatio, name, args.geminiApiKey);
-      return { content: [{ type: "text", text: resultText }] };
-    } else {
-      return { content: [{ type: "text", text: formatTextInstruction(result) }] };
+      throw new Error(`Unknown tool: ${request.params.name}`);
     }
   } catch (error) {
     return {
-      content: [{ type: "text", text: `Error processing prompt: ${error.message}` }],
+      content: [{ type: "text", text: `${request.params.name} failed: ${error.message}` }],
       isError: true
     };
   }
