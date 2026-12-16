@@ -177,7 +177,7 @@ export default function TurnaroundStudio({ engine, onNavigate }: TurnaroundStudi
     setIsGenerating(true);
     setStatusMessage(`Generating 4-View Character Turnaround Sheet (${sheetPose})...`);
     try {
-      const prompt = `Complete character orthographic turnaround model sheet showing 4 isolated full-body views of the exact character: FRONT VIEW, BACK VIEW, RIGHT SIDE PROFILE VIEW, LEFT SIDE PROFILE VIEW. Pose: ${sheetPose}. Symmetrical alignment, consistent height guides, flat clean neutral light grey background, high detail game asset model sheet.`;
+      const prompt = `Complete character orthographic turnaround model sheet showing 4 isolated full-body views of the exact character: FRONT VIEW, BACK VIEW, RIGHT SIDE PROFILE VIEW, LEFT SIDE PROFILE VIEW. Pose: ${sheetPose}. Symmetrical alignment, consistent height guides, flat plain white background, high detail game asset model sheet.`;
       
       const params: UnifiedGenerationParams = {
         prompt,
@@ -220,7 +220,7 @@ export default function TurnaroundStudio({ engine, onNavigate }: TurnaroundStudi
     const label = getOrbitLabel(orbitAzimuth);
     setStatusMessage(`Synthesizing Re-Angle View (${label}, Tilt: ${orbitTilt}°, Distance: ${orbitDistance})...`);
     try {
-      const prompt = `Exact camera re-angle rotation of the character. Camera view angle: ${label}, vertical tilt: ${orbitTilt} degrees, distance framing: ${orbitDistance}/10. Preserving identical character likeness, costume details, materials, and lighting. Clean studio background.`;
+      const prompt = `Exact camera re-angle rotation of the character. Camera view angle: ${label}, vertical tilt: ${orbitTilt} degrees, distance framing: ${orbitDistance}/10. Preserving identical character likeness, costume details, materials, and lighting. Flat plain white background.`;
       
       const params: UnifiedGenerationParams = {
         prompt,
@@ -260,7 +260,7 @@ export default function TurnaroundStudio({ engine, onNavigate }: TurnaroundStudi
     const variance = getVarianceLabel(variationDelta);
     setStatusMessage(`Synthesizing ${variationCount} variation(s) (${variance.pill}: "${variationPrompt}")...`);
     try {
-      const prompt = `Variant reimagining of the character equipment/outfit: ${variationPrompt}. Variance mode: ${variance.pill} (${variationDelta}% divergence from source). ${variance.desc}. Clean neutral studio background.`;
+      const prompt = `Variant reimagining of the character equipment/outfit: ${variationPrompt}. Variance mode: ${variance.pill} (${variationDelta}% divergence from source). ${variance.desc}. Flat plain white background.`;
       
       const newItems: VariationItem[] = [];
       for (let i = 0; i < variationCount; i++) {

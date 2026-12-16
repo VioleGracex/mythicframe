@@ -27,6 +27,17 @@ import { ART_STYLES } from "../constants/artStyles.js";
  * Resolves an art style identifier, partial name, project name, or raw prompt snippet
  * into a rich, high-fidelity prompt snippet for image generation models.
  */
+/**
+ * "GAME CONTEXT: Setting. Tone.\n", skipping empty parts; "" when there is no context at all
+ * (avoids prompts containing "GAME CONTEXT: . .").
+ */
+export const gameContextLine = (gameContext?: Partial<GameContext> | null, label = 'GAME CONTEXT'): string => {
+  const parts = [gameContext?.setting, gameContext?.tone]
+    .map(v => (typeof v === 'string' ? v.trim().replace(/[.\s]+$/, '') : ''))
+    .filter(Boolean);
+  return parts.length ? `${label}: ${parts.join('. ')}.\n` : '';
+};
+
 export const resolveArtStyleSnippet = (
   styleInput?: string | null,
   activeArtStyle?: { id?: string; name?: string; promptSnippet?: string } | null,
@@ -46,6 +57,13 @@ export const resolveArtStyleSnippet = (
   }
   if (['default', 'project', 'active', 'current', 'auto'].includes(lower)) {
     return activeArtStyle?.promptSnippet || '';
+  }
+
+  // Already a full descriptive snippet (comma list or long phrase): use it as-is. This must run
+  // before the name/substring matching below, otherwise a resolved custom snippet that merely
+  // contains a word like "anime" or "gothic" gets swapped for the catalog style of that name.
+  if (raw.includes(',') || raw.split(/\s+/).length > 6) {
+    return raw.startsWith(',') ? raw : `, ${raw}`;
   }
 
   // 2. Project Name match (e.g. "Kingdoms Divided", "kingdoms divided art style", "kingdoms diveded")
@@ -88,9 +106,9 @@ export const resolveArtStyleSnippet = (
   );
   if (bySub) return bySub.promptSnippet;
 
-  // 4. If it's already a full descriptive snippet (has commas or multiple visual words), use it directly
-  if (raw.includes(',') || raw.split(/\s+/).length > 3) {
-    return raw.startsWith(',') ? raw : `, ${raw}`;
+  // 4. Multi-word phrase with no catalog match: use it directly
+  if (raw.split(/\s+/).length > 3) {
+    return `, ${raw}`;
   }
 
   // 5. Fallback: If style looks like a raw single word or short phrase, check if activeArtStyle exists
@@ -157,13 +175,13 @@ export const detectPromptFraming = (prompt: string): CameraFraming | null => {
   if (/(very wide[\s-]?shot|\bvws\b|establishing scale)/i.test(p)) {
     return 'very_wide_shot';
   }
-  if (/(long[\s-]?shot|\bls\b|wide shot)/i.test(p)) {
+  if (/(long[\s-]?shot|wide shot)/i.test(p)) {
     return 'long_shot';
   }
   if (/(three[\s-]?quarter[\s-]?shot|\b3\/4\b|knee[\s-]?up)/i.test(p)) {
     return 'three_quarter_shot';
   }
-  if (/(american[\s-]?shot|\bas\b|cowboy[\s-]?shot)/i.test(p)) {
+  if (/(american[\s-]?shot|cowboy[\s-]?shot)/i.test(p)) {
     return 'american_shot';
   }
   if (/(medium[\s-]?long[\s-]?shot|\bmls\b|mid[\s-]?thigh shot)/i.test(p)) {
@@ -176,7 +194,7 @@ export const detectPromptFraming = (prompt: string): CameraFraming | null => {
   }
 
   // Prioritize medium / waist-up / desk / seated shots over close-ups
-  if (/(waist[\s-]?up|medium shot|\bms\b|half[\s-]?body|seated|sitting at (?:a )?desk|sitting at (?:a )?table|\bdesk\b)/i.test(p)) {
+  if (/(waist[\s-]?up|medium shot|half[\s-]?body|seated|sitting at (?:a |the )?desk|sitting at (?:a |the )?table)/i.test(p)) {
     return 'medium_shot';
   }
   if (/(bust[\s-]?shot|\bbust\b|chest[\s-]?up|upper torso)/i.test(p)) {
@@ -193,13 +211,23 @@ export const detectPromptFraming = (prompt: string): CameraFraming | null => {
   if (/(medium close[\s-]?up|\bmcu\b)/i.test(p)) {
     return 'medium_close_up';
   }
-  if (/(close[\s-]?up|\bcu\b|headshot|head[\s-]?shot|profile pic|profile picture|avatar)/i.test(p)) {
+  if (/(close[\s-]?up|headshot|head[\s-]?shot|profile pic|profile picture|avatar)/i.test(p)) {
     return 'close_up';
   }
-  if (/\bportrait\b/i.test(p)) {
+  if (/\bportrait\b(?![\s-]+(?:orientation|aspect|format|mode|ratio|layout))/i.test(p)) {
     return 'medium_shot';
   }
   return null;
+};
+
+/**
+ * Whole-word keyword match (plurals allowed), so "man" doesn't hit "mana"/"romantic"
+ * and "room" doesn't hit "mushroom".
+ */
+const matchesKeyword = (prompt: string, keywords: string[]): boolean => {
+  if (!prompt) return false;
+  const escaped = keywords.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'));
+  return new RegExp(`\\b(?:${escaped.join('|')})(?:s|es)?\\b`, 'i').test(prompt);
 };
 
 /**
@@ -207,7 +235,7 @@ export const detectPromptFraming = (prompt: string): CameraFraming | null => {
  */
 const isCharacterPrompt = (prompt: string): boolean => {
   const characterKeywords = [
-    'character', 'person', 'man', 'woman', 'girl', 'boy', 'knight', 'mage', 'warrior', 
+    'character', 'person', 'man', 'men', 'woman', 'women', 'girl', 'boy', 'knight', 'mage', 'warrior', 
     'hero', 'villain', 'creature', 'monster', 'human', 'elf', 'dwarf', 'orc', 'goblin',
     'portrait', 'full body', 'standing', 'pose', 'outfit', 'clothing', 'face', 'eyes',
     'hair', 'skin', 'body type', 'anatomy', 'npc', 'player', 'avatar', 'soldier',
@@ -215,8 +243,7 @@ const isCharacterPrompt = (prompt: string): boolean => {
     'warlock', 'sorcerer', 'necromancer', 'demon', 'angel', 'god', 'goddess', 'king', 'queen',
     'prince', 'princess', 'lord', 'lady', 'villager', 'merchant', 'blacksmith', 'guard'
   ];
-  const p = prompt.toLowerCase();
-  return characterKeywords.some(word => p.includes(word));
+  return matchesKeyword(prompt, characterKeywords);
 };
 
 /**
@@ -228,8 +255,7 @@ const isMapPrompt = (prompt: string): boolean => {
     'castle', 'city', 'town', 'village', 'room', 'interior', 'exterior', 'world map', 'region',
     'building', 'structure', 'architecture'
   ];
-  const p = prompt.toLowerCase();
-  return mapKeywords.some(word => p.includes(word));
+  return matchesKeyword(prompt, mapKeywords);
 };
 
 /**
@@ -240,8 +266,7 @@ const isMagicCirclePrompt = (prompt: string): boolean => {
     'magic circle', 'rune', 'sigil', 'pentagram', 'glyph', 'spell circle', 'summoning circle',
     'arcane circle', 'enchantment circle', 'symbol', 'icon', 'logo', 'crest', 'emblem'
   ];
-  const p = prompt.toLowerCase();
-  return magicKeywords.some(word => p.includes(word));
+  return matchesKeyword(prompt, magicKeywords);
 };
 
 /**
@@ -285,7 +310,7 @@ export const buildUIReimaginePrompt = (
   fullPrompt += `CORE THEME: ${userPrompt || 'Professional game interface'}\n`;
   
   if (gameContext.setting || gameContext.tone) {
-    fullPrompt += `NARRATIVE CONTEXT: ${gameContext.setting}. ${gameContext.tone}.\n`;
+    fullPrompt += gameContextLine(gameContext, 'NARRATIVE CONTEXT');
   }
   
   if (styleSnippet) {
@@ -373,7 +398,7 @@ export const buildClothesPrompt = (
   }
 
   if (gameContext.setting || gameContext.tone) {
-    fullPrompt += `WORLD CONTEXT: ${gameContext.setting}. ${gameContext.tone}.\n`;
+    fullPrompt += gameContextLine(gameContext, 'WORLD CONTEXT');
   }
 
   if (styleSnippet) {
@@ -591,7 +616,12 @@ export const buildIllustrationPrompt = (
         else if (key === 'Background Isolation') fullPrompt += `- Ensure subject is clearly separated from background with distinct visual contrast.\n`;
         else if (key === 'Character Consistency' && characterLikely) fullPrompt += `- Adhere strictly to character design features across all requested formats.\n`;
         else if (key === 'Character Consistency' && !characterLikely) fullPrompt += `- Adhere strictly to the established visual design across all requested formats.\n`;
-        else fullPrompt += `- ${key}\n`;
+        else if (key === 'lockFace') fullPrompt += `- Keep the character's face and facial features identical to the reference.\n`;
+        else if (key === 'lockCostume') fullPrompt += `- Keep the costume, armor and accessories identical to the reference.\n`;
+        else if (key === 'lockPalette') fullPrompt += `- Keep the exact color palette of the reference.\n`;
+        else if (key === 'lockSeed') { /* engine setting, not prompt text */ }
+        // Unknown flags: only pass through human-readable phrases, never raw identifiers like "lockFoo".
+        else if (/\s/.test(key)) fullPrompt += `- ${key}\n`;
       });
     }
   }
@@ -709,8 +739,7 @@ export const buildFramePrompt = (
 ): string => {
     return `TASK: Generate a card frame or UI border.
 SUBJECT: ${prompt}
-GAME CONTEXT: ${gameContext.setting}. ${gameContext.tone}.
-STYLE: ${styleSnippet}
+${gameContextLine(gameContext)}STYLE: ${styleSnippet}
 ELEMENTS TO INCLUDE: ${frameElements.join(', ')}.`;
 };
 
@@ -723,8 +752,7 @@ export const buildBackgroundAssetPrompt = (
     return `TASK: Generate a background asset.
 SUBJECT: ${prompt}
 PATTERN TYPE: ${bgPatternType}
-GAME CONTEXT: ${gameContext.setting}. ${gameContext.tone}.
-STYLE: ${styleSnippet}`;
+${gameContextLine(gameContext)}STYLE: ${styleSnippet}`;
 };
 
 export const buildBackgroundPrompt = buildBackgroundAssetPrompt;
@@ -734,8 +762,7 @@ export const buildBackgroundRegenPrompt = (
   bgConfig: BackgroundConfig
 ): string => {
     let p = `TASK: Replace the background of this image. Keep the foreground subjects exactly as they are.
-GAME CONTEXT: ${gameContext.setting}. ${gameContext.tone}.
-NEW BACKGROUND: `;
+${gameContextLine(gameContext)}NEW BACKGROUND: `;
     if (bgConfig.mode === "solid") {
       if (bgConfig.gradientType === 'linear') p += `linear gradient ${bgConfig.color} to ${bgConfig.secondaryColor || '#000000'}.`;
       else if (bgConfig.gradientType === 'radial') p += `radial gradient from ${bgConfig.color} to ${bgConfig.secondaryColor || '#000000'} at the edges.`;
@@ -776,8 +803,7 @@ Respond with ONLY the refined prompt text.`;
 export const buildOutpaintPrompt = (prompt: string, gameContext: GameContext, styleSnippet: string): string => {
     return `TASK: Outpaint / Extend the existing image into a new aspect ratio.
 SUBJECT: ${prompt || 'Continue the existing scene'}
-GAME CONTEXT: ${gameContext.setting}. ${gameContext.tone}.
-STYLE: ${styleSnippet}`;
+${gameContextLine(gameContext)}STYLE: ${styleSnippet}`;
 };
 
 export const buildPixelizePrompt = (style: PixelStyle, customPrompt: string): string => {
@@ -796,8 +822,7 @@ export const buildSpriteSheetPromptsPrompt = (
 ): string => {
   return `TASK: Suggest a sequence of ${frameCount} distinct character poses or variations for a sprite sheet.
 CHARACTER DESCRIPTION: ${globalPrompt}
-GAME CONTEXT: ${gameContext.setting}. ${gameContext.tone}.
-
+${gameContextLine(gameContext)}
 Return a JSON object with:
 - "poses": An array of ${frameCount} strings, each being a short, descriptive prompt for a single frame (e.g. "Standing idle, front view", "Swinging a sword, side view").
 - "refinedGlobalPrompt": A slightly improved version of the character description for better AI consistency.`;
@@ -815,8 +840,7 @@ export const buildSpriteSheetAnimationPromptsPrompt = (
   return `TASK: Suggest a sequence of ${frameCount} animation frames for a sprite sheet.
 ANIMATION GOAL: ${animationGoal}
 CHARACTER DESCRIPTION: ${globalPrompt}
-GAME CONTEXT: ${gameContext.setting}. ${gameContext.tone}.
-
+${gameContextLine(gameContext)}
 Return a JSON object with:
 - "poses": An array of ${frameCount} strings, each being a prompt for a single frame in the animation sequence (e.g. "Frame 1: Starting the jump", "Frame 2: Mid-air peak").
 - "refinedGlobalPrompt": A slightly improved version of the character description.`;
@@ -906,7 +930,7 @@ export const buildMapGridPrompt = (
   fullPrompt += `\nCORE DESCRIPTION: ${userPrompt || 'A detailed game map'}\n`;
   
   if (gameContext.setting || gameContext.tone) {
-    fullPrompt += `NARRATIVE CONTEXT: ${gameContext.setting}. ${gameContext.tone}.\n`;
+    fullPrompt += gameContextLine(gameContext, 'NARRATIVE CONTEXT');
   }
   
   if (styleSnippet) {
@@ -914,7 +938,7 @@ export const buildMapGridPrompt = (
   }
 
   if (config.transparentBackground) {
-    fullPrompt += `\n[STRICT CONSTRAINT]: Render with a TRANSPARENT background where applicable (e.g. outside the map boundaries).\n`;
+    fullPrompt += `\nBACKGROUND: Outside the map boundaries, use a perfectly flat solid white (#FFFFFF) background with no texture or shadow, so it can be cut out cleanly.\n`;
   }
 
   fullPrompt += `\n[FINAL REMINDER]: ONLY generate environment and decorations. ABSOLUTELY NO CHARACTERS OR UI ELEMENTS.`;
@@ -933,7 +957,7 @@ export const buildAnimationStripPrompt = (
   chibiConfig?: ChibiConfig
 ): { textPrompt: string; referenceParts: any[] } => {
   let fullPrompt = `[MODE: SPRITE ANIMATION STRIP]\n`;
-  fullPrompt += `Generate a SINGLE, WIDE rectangular image containing exactly ${stripConfig.frameCount} evenly-spaced animation frames of the same character in a horizontal row.\n\n`;
+  fullPrompt += `Generate a SINGLE, WIDE rectangular image containing exactly ${stripConfig.frameCount} evenly-spaced animation frames of the same character, read left to right.\n\n`;
 
   // Core character
   fullPrompt += `CHARACTER METADATA:\n`;
@@ -973,6 +997,9 @@ export const buildAnimationStripPrompt = (
   
   if (bgConfig.mode === 'solid') {
     fullPrompt += `[STRICT OVERRIDE]: Must be on a pure FLAT ${bgConfig.color} background. No textures, no gradients, no environment.\n`;
+  } else if (bgConfig.mode === 'transparent' || bgConfig.mode === 'transparent_neo') {
+    const key = bgConfig.mode === 'transparent' ? '#FFFFFF' : (bgConfig.keyColor || '#FFFFFF');
+    fullPrompt += `[STRICT OVERRIDE]: Must be on a perfectly flat solid ${key} background (for background removal). No textures, no gradients, no shadows, no environment.\n`;
   } else {
     fullPrompt += `Use a solid white or neutral flat background.\n`;
   }

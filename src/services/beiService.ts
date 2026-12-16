@@ -495,6 +495,21 @@ export const checkBEIConnection = async (): Promise<BEIStatusResponse> => {
   };
 };
 
+// Modes that produce an isolated subject meant for background removal. The extension's
+// Character Cutout directive (forces a flat #FFFFFF backdrop) only makes sense for these.
+const CUTOUT_SUBJECT_MODES = new Set<string>([
+  'illustration', 'clothes', 'gacha', 'pose-studio', 'sprite-sheet', 'sprite-strip', 'turnaround', 'batch',
+]);
+
+const isCutoutEligible = (params: UnifiedGenerationParams): boolean => {
+  if (!CUTOUT_SUBJECT_MODES.has(params.mode)) return false;
+  const bg = params.bgConfig;
+  if (!bg) return false;
+  if (bg.mode === 'transparent') return true;
+  if (bg.mode === 'transparent_neo') return !bg.keyColor || bg.keyColor.toUpperCase() === '#FFFFFF';
+  return false;
+};
+
 export const generateWithBEI = async (
   params: UnifiedGenerationParams
 ): Promise<{ image: string; metadata: any }> => {
@@ -599,6 +614,7 @@ export const generateWithBEI = async (
       images: processedImages,
       preferredBrowser: getEffectiveBEIBrowser(),
       quality: config.downloadQuality || 'ultra_original',
+      cutout: isCutoutEligible(params),
     };
 
     if (params.signal) {

@@ -695,15 +695,17 @@ export const generateIllustration = async (
      responseFormat.image_size = size;
   }
 
+  // UI scenes and card frames legitimately contain labels/banners, so the no-text rule is scoped.
+  const textAllowed = mode === 'ui-scene' || mode === 'frame';
   const systemInstruction = `You are a specialized game asset generator. 
 [STRICT RULES]:
 1. NEVER respond with text, conversation, or helpful introductions.
 2. ONLY output image data.
-3. ABSOLUTELY NO TEXT INSIDE THE IMAGE. No labels, no names, no watermarks, no signatures, no UI elements.
+${textAllowed ? '3. No watermarks or signatures. Only include text or UI elements the prompt explicitly asks for.' : '3. ABSOLUTELY NO TEXT INSIDE THE IMAGE. No labels, no names, no watermarks, no signatures, no UI elements.'}
 4. If a reference is provided, you MUST PRESERVE character identity, including facial structure and skin color.
 5. If a "Structural Template" or "Mannequin" role is assigned, do NOT change the pose or body proportions.
 6. If a "Style Lock" is assigned, IGNORE default realistic textures. Use only the provided art style.
-7. If in "POSE-DRIVEN" mode, you MUST treat the provided coordinates as absolute spatial anchors. The character's joints MUST be placed at those exact pixels.
+7. If in "POSE-DRIVEN" mode, you MUST treat the provided coordinates as absolute spatial anchors. Coordinates are percentages (0-100) of the image width and height; place each joint at that relative position.
 8. If in "MAP-GRID" mode, you MUST NEVER add characters, UI, HUD, or perspective beyond the selected view. Align strictly to the grid and environment directives.
 ${isPhotorealistic ? '9. [PHOTOREALISM OVERRIDE]: You MUST produce a lifelike photograph. NO 2D art, NO anime, NO drawing, NO digital painting textures. Use RAW camera characteristics.' : '9. Strictly follow the user\'s SUBJECT. If the subject is an object, monster, or landscape, do NOT add human characters.'}`;
 

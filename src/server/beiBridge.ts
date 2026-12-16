@@ -1541,6 +1541,8 @@ Tell the user which issue keeps happening and propose a code fix in MythicFrame 
             bringTabToFront,
             chatSessionMode,
             mode,
+            // false = the extension must not append its Character Cutout directive (scenes, maps, UI)
+            cutout: typeof payload.cutout === 'boolean' ? payload.cutout : undefined,
             tabSessionId,
             projectId,
             source,

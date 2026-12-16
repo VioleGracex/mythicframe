@@ -628,9 +628,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         result += `\n[STRICT NEGATIVE CONSTRAINT - BIOLOGICAL ERASER]: ZERO BIOLOGICAL MATTER. Erase the character completely. NO face, NO eyes, NO skin, NO hair, NO hands, NO neck. Render the equipment, armor, or clothing as a hollow void / ghost asset floating in 3D space.\n`;
       }
 
-      if (args.seed !== undefined && args.seed !== null) {
-        result += `\n[DETERMINISTIC SEED]: ${args.seed}\n`;
-      }
+      // Seeds are an engine parameter; image models ignore them as prompt text, so don't inject one.
 
       aspectRatio = args.aspectRatio || "1:1";
     }

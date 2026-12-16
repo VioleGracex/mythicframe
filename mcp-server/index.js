@@ -306,6 +306,11 @@ var ART_STYLES = [
 ];
 
 // src/services/promptTemplates.ts
+var gameContextLine = (gameContext, label = "GAME CONTEXT") => {
+  const parts = [gameContext?.setting, gameContext?.tone].map((v) => typeof v === "string" ? v.trim().replace(/[.\s]+$/, "") : "").filter(Boolean);
+  return parts.length ? `${label}: ${parts.join(". ")}.
+` : "";
+};
 var resolveArtStyleSnippet = (styleInput, activeArtStyle, projectName, customStyles) => {
   if (!styleInput || !styleInput.trim()) {
     return activeArtStyle?.promptSnippet || "";
@@ -317,6 +322,9 @@ var resolveArtStyleSnippet = (styleInput, activeArtStyle, projectName, customSty
   }
   if (["default", "project", "active", "current", "auto"].includes(lower)) {
     return activeArtStyle?.promptSnippet || "";
+  }
+  if (raw.includes(",") || raw.split(/\s+/).length > 6) {
+    return raw.startsWith(",") ? raw : `, ${raw}`;
   }
   if (projectName) {
     const projLower = projectName.toLowerCase();
@@ -341,8 +349,8 @@ var resolveArtStyleSnippet = (styleInput, activeArtStyle, projectName, customSty
     (s) => s.id.toLowerCase() === normalizedSearch || s.name.toLowerCase() === normalizedSearch || s.id.toLowerCase().includes(normalizedSearch) || s.name.toLowerCase().includes(normalizedSearch) || normalizedSearch.includes(s.id.toLowerCase()) || normalizedSearch.includes(s.name.toLowerCase())
   );
   if (bySub) return bySub.promptSnippet;
-  if (raw.includes(",") || raw.split(/\s+/).length > 3) {
-    return raw.startsWith(",") ? raw : `, ${raw}`;
+  if (raw.split(/\s+/).length > 3) {
+    return `, ${raw}`;
   }
   if (activeArtStyle?.promptSnippet && !activeArtStyle.promptSnippet.toLowerCase().includes(lower)) {
     return `${activeArtStyle.promptSnippet}, ${raw}`;
@@ -426,13 +434,13 @@ var detectPromptFraming = (prompt) => {
   if (/(very wide[\s-]?shot|\bvws\b|establishing scale)/i.test(p)) {
     return "very_wide_shot";
   }
-  if (/(long[\s-]?shot|\bls\b|wide shot)/i.test(p)) {
+  if (/(long[\s-]?shot|wide shot)/i.test(p)) {
     return "long_shot";
   }
   if (/(three[\s-]?quarter[\s-]?shot|\b3\/4\b|knee[\s-]?up)/i.test(p)) {
     return "three_quarter_shot";
   }
-  if (/(american[\s-]?shot|\bas\b|cowboy[\s-]?shot)/i.test(p)) {
+  if (/(american[\s-]?shot|cowboy[\s-]?shot)/i.test(p)) {
     return "american_shot";
   }
   if (/(medium[\s-]?long[\s-]?shot|\bmls\b|mid[\s-]?thigh shot)/i.test(p)) {
@@ -441,7 +449,7 @@ var detectPromptFraming = (prompt) => {
   if (/(behind (?:a |the )?desk|behind (?:a |the )?table|sitting behind|seated behind)/i.test(p)) {
     return "seated_desk";
   }
-  if (/(waist[\s-]?up|medium shot|\bms\b|half[\s-]?body|seated|sitting at (?:a )?desk|sitting at (?:a )?table|\bdesk\b)/i.test(p)) {
+  if (/(waist[\s-]?up|medium shot|half[\s-]?body|seated|sitting at (?:a |the )?desk|sitting at (?:a |the )?table)/i.test(p)) {
     return "medium_shot";
   }
   if (/(bust[\s-]?shot|\bbust\b|chest[\s-]?up|upper torso)/i.test(p)) {
@@ -456,20 +464,27 @@ var detectPromptFraming = (prompt) => {
   if (/(medium close[\s-]?up|\bmcu\b)/i.test(p)) {
     return "medium_close_up";
   }
-  if (/(close[\s-]?up|\bcu\b|headshot|head[\s-]?shot|profile pic|profile picture|avatar)/i.test(p)) {
+  if (/(close[\s-]?up|headshot|head[\s-]?shot|profile pic|profile picture|avatar)/i.test(p)) {
     return "close_up";
   }
-  if (/\bportrait\b/i.test(p)) {
+  if (/\bportrait\b(?![\s-]+(?:orientation|aspect|format|mode|ratio|layout))/i.test(p)) {
     return "medium_shot";
   }
   return null;
+};
+var matchesKeyword = (prompt, keywords) => {
+  if (!prompt) return false;
+  const escaped = keywords.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+"));
+  return new RegExp(`\\b(?:${escaped.join("|")})(?:s|es)?\\b`, "i").test(prompt);
 };
 var isCharacterPrompt = (prompt) => {
   const characterKeywords = [
     "character",
     "person",
     "man",
+    "men",
     "woman",
+    "women",
     "girl",
     "boy",
     "knight",
@@ -527,8 +542,7 @@ var isCharacterPrompt = (prompt) => {
     "blacksmith",
     "guard"
   ];
-  const p = prompt.toLowerCase();
-  return characterKeywords.some((word) => p.includes(word));
+  return matchesKeyword(prompt, characterKeywords);
 };
 var isMapPrompt = (prompt) => {
   const mapKeywords = [
@@ -553,8 +567,7 @@ var isMapPrompt = (prompt) => {
     "structure",
     "architecture"
   ];
-  const p = prompt.toLowerCase();
-  return mapKeywords.some((word) => p.includes(word));
+  return matchesKeyword(prompt, mapKeywords);
 };
 var isMagicCirclePrompt = (prompt) => {
   const magicKeywords = [
@@ -573,8 +586,7 @@ var isMagicCirclePrompt = (prompt) => {
     "crest",
     "emblem"
   ];
-  const p = prompt.toLowerCase();
-  return magicKeywords.some((word) => p.includes(word));
+  return matchesKeyword(prompt, magicKeywords);
 };
 var buildUIReimaginePrompt = (userPrompt, gameContext, styleSnippet, changeBg, uiMood, uiElements, uiColors, uiArchetype, uiMaterial, lockPositions = false) => {
   let fullPrompt = `UI DESIGN & HUD OVERHAUL TASK.
@@ -604,8 +616,7 @@ var buildUIReimaginePrompt = (userPrompt, gameContext, styleSnippet, changeBg, u
   fullPrompt += `CORE THEME: ${userPrompt || "Professional game interface"}
 `;
   if (gameContext.setting || gameContext.tone) {
-    fullPrompt += `NARRATIVE CONTEXT: ${gameContext.setting}. ${gameContext.tone}.
-`;
+    fullPrompt += gameContextLine(gameContext, "NARRATIVE CONTEXT");
   }
   if (styleSnippet) {
     fullPrompt += `RENDER STYLE: ${styleSnippet}
@@ -692,8 +703,7 @@ var buildClothesPrompt = (prompt, gameContext, styleSnippet, bgConfig, reference
     }
   }
   if (gameContext.setting || gameContext.tone) {
-    fullPrompt += `WORLD CONTEXT: ${gameContext.setting}. ${gameContext.tone}.
-`;
+    fullPrompt += gameContextLine(gameContext, "WORLD CONTEXT");
   }
   if (styleSnippet) {
     fullPrompt += `[STYLE SNIPPET]: ${styleSnippet}
@@ -919,7 +929,14 @@ STYLE CONTINUITY DIRECTIVES:
 `;
         else if (key === "Character Consistency" && !characterLikely) fullPrompt += `- Adhere strictly to the established visual design across all requested formats.
 `;
-        else fullPrompt += `- ${key}
+        else if (key === "lockFace") fullPrompt += `- Keep the character's face and facial features identical to the reference.
+`;
+        else if (key === "lockCostume") fullPrompt += `- Keep the costume, armor and accessories identical to the reference.
+`;
+        else if (key === "lockPalette") fullPrompt += `- Keep the exact color palette of the reference.
+`;
+        else if (key === "lockSeed") {
+        } else if (/\s/.test(key)) fullPrompt += `- ${key}
 `;
       });
     }
@@ -1058,16 +1075,14 @@ Context: ${gameContext.setting || "High-end gaming asset"}.`;
 var buildFramePrompt = (prompt, gameContext, styleSnippet, frameElements) => {
   return `TASK: Generate a card frame or UI border.
 SUBJECT: ${prompt}
-GAME CONTEXT: ${gameContext.setting}. ${gameContext.tone}.
-STYLE: ${styleSnippet}
+${gameContextLine(gameContext)}STYLE: ${styleSnippet}
 ELEMENTS TO INCLUDE: ${frameElements.join(", ")}.`;
 };
 var buildBackgroundAssetPrompt = (prompt, gameContext, styleSnippet, bgPatternType) => {
   return `TASK: Generate a background asset.
 SUBJECT: ${prompt}
 PATTERN TYPE: ${bgPatternType}
-GAME CONTEXT: ${gameContext.setting}. ${gameContext.tone}.
-STYLE: ${styleSnippet}`;
+${gameContextLine(gameContext)}STYLE: ${styleSnippet}`;
 };
 var buildCardSuggestionsPrompt = (artPrompt, currentName) => {
   return `Based on this artwork description: "${artPrompt}" and current card name: "${currentName}", suggest 5 unique fantasy card names and 3 ability descriptions.
@@ -1076,8 +1091,7 @@ Return JSON format: { "names": ["...", "..."], "effects": ["...", "..."] }`;
 var buildSpriteSheetPromptsPrompt = (globalPrompt, frameCount, gameContext) => {
   return `TASK: Suggest a sequence of ${frameCount} distinct character poses or variations for a sprite sheet.
 CHARACTER DESCRIPTION: ${globalPrompt}
-GAME CONTEXT: ${gameContext.setting}. ${gameContext.tone}.
-
+${gameContextLine(gameContext)}
 Return a JSON object with:
 - "poses": An array of ${frameCount} strings, each being a short, descriptive prompt for a single frame (e.g. "Standing idle, front view", "Swinging a sword, side view").
 - "refinedGlobalPrompt": A slightly improved version of the character description for better AI consistency.`;
@@ -1165,8 +1179,7 @@ var buildMapGridPrompt = (userPrompt, gameContext, styleSnippet, config) => {
 CORE DESCRIPTION: ${userPrompt || "A detailed game map"}
 `;
   if (gameContext.setting || gameContext.tone) {
-    fullPrompt += `NARRATIVE CONTEXT: ${gameContext.setting}. ${gameContext.tone}.
-`;
+    fullPrompt += gameContextLine(gameContext, "NARRATIVE CONTEXT");
   }
   if (styleSnippet) {
     fullPrompt += `RENDER STYLE: ${styleSnippet}
@@ -1174,7 +1187,7 @@ CORE DESCRIPTION: ${userPrompt || "A detailed game map"}
   }
   if (config.transparentBackground) {
     fullPrompt += `
-[STRICT CONSTRAINT]: Render with a TRANSPARENT background where applicable (e.g. outside the map boundaries).
+BACKGROUND: Outside the map boundaries, use a perfectly flat solid white (#FFFFFF) background with no texture or shadow, so it can be cut out cleanly.
 `;
   }
   fullPrompt += `
@@ -2374,11 +2387,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       if (args.biologicalEraser) {
         result += `
 [STRICT NEGATIVE CONSTRAINT - BIOLOGICAL ERASER]: ZERO BIOLOGICAL MATTER. Erase the character completely. NO face, NO eyes, NO skin, NO hair, NO hands, NO neck. Render the equipment, armor, or clothing as a hollow void / ghost asset floating in 3D space.
-`;
-      }
-      if (args.seed !== void 0 && args.seed !== null) {
-        result += `
-[DETERMINISTIC SEED]: ${args.seed}
 `;
       }
       aspectRatio = args.aspectRatio || "1:1";

@@ -539,8 +539,17 @@ let cleanCutoutMode = true;
 const CLEAN_CUTOUT_MARKER = '[CLEAN CUTOUT SILHOUETTE]';
 const CLEAN_CUTOUT_DIRECTIVE = `\n${CLEAN_CUTOUT_MARKER}: Design for clean 1-click background removal. Group hair into solid, cohesive, chunky locks with NO loose stray hairs and NO tiny enclosed background holes between hair strands, ropes, straps, chains, fingers, or weapon gaps; keep ropes, belts, and accessories flush against the body/clothing. Render a crisp, hard-edged outer silhouette with zero glowing aura, mist, floating particles, soft rim-light bleed, or semi-transparent anti-aliased white/pink/green edge fringes. Place on a pure, flat, uniform solid #FFFFFF background with zero gradients, zero floor/cast shadows, and zero background color spill onto character edges.`;
 
-function applyCleanCutoutDirective(prompt, mode = 'image') {
+// Job ids whose sender said the cutout directive doesn't fit (backgrounds, maps, UI, scenes).
+const noCutoutJobIds = new Set();
+function markJobNoCutout(jobId) {
+  if (!jobId) return;
+  noCutoutJobIds.add(jobId);
+  if (noCutoutJobIds.size > 500) noCutoutJobIds.delete(noCutoutJobIds.values().next().value);
+}
+
+function applyCleanCutoutDirective(prompt, mode = 'image', jobId = null) {
   if (!cleanCutoutMode || !prompt || typeof prompt !== 'string') return prompt;
+  if (jobId && noCutoutJobIds.has(jobId)) return prompt;
   if (mode === 'gif' || mode === 'animate' || mode === 'text') return prompt;
   if (prompt.includes(CLEAN_CUTOUT_MARKER)) return prompt;
   return `${prompt}${CLEAN_CUTOUT_DIRECTIVE}`;
@@ -1679,7 +1688,7 @@ async function findOrCreateTab(target, accountSlot = 0, tabMode = 'new_window_gr
  * 4. 100% eliminates "Receiving end does not exist" failure
  */
 async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds = 900, accountSlot = 0, images = [], tabMode = 'new_window_group', bringTabToFront = false, aspectRatio = '1:1', quality = 'ultra_original', modelQuality = 'auto', chatSessionMode = 'same_chat', mode = 'image') {
-  prompt = applyCleanCutoutDirective(prompt, mode);
+  prompt = applyCleanCutoutDirective(prompt, mode, jobId);
   // Step 1: Attempt direct message dispatch with script injection
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
@@ -2840,6 +2849,7 @@ async function handleBridgeCommand(msg) {
   if (type === "EXECUTE_PROMPT") {
     const { jobId, target = "gemini", prompt, projectId = 'default', source = 'unknown', fullPrompt, aspectRatio, modelQuality, timeoutSeconds, images = [], tabMode = 'same_window_group', bringTabToFront = false, chatSessionMode = 'same_chat', mode = 'image', tabSessionId = null, quality = 'ultra_original', dispatchMode = 'single', preferredEmail, email } = data;
     let parsedSlot = (typeof data.accountSlot === 'number') ? data.accountSlot : undefined;
+    if (data.cutout === false) markJobNoCutout(jobId);
 
     applyTierOverrides(data.proEmails, data.tierOverrides);
     applyBlockedEmails(data?.blockedEmails);
