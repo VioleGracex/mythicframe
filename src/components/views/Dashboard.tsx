@@ -2,16 +2,18 @@ import React, { useState } from 'react';
 import { HistoryEntry, UIMode } from '../../types';
 import { useLanguage } from '../../i18n/LanguageContext';
 import ShutdownModal from '../ui/ShutdownModal';
+import SafeImage from '../ui/SafeImage';
 
 interface DashboardProps {
   history: HistoryEntry[];
   onNavigate: (mode: UIMode) => void;
   onOpenShutdown?: () => void;
+  onImageBroken?: (id: string) => void;
 }
 
 const Icon = ({ name, className = "" }: { name: string, className?: string }) => <i className={`fa-solid ${name} ${className}`} />;
 
-const Dashboard: React.FC<DashboardProps> = ({ history, onNavigate, onOpenShutdown }) => {
+const Dashboard: React.FC<DashboardProps> = ({ history, onNavigate, onOpenShutdown, onImageBroken }) => {
   const { t } = useLanguage();
   const [showInternalShutdownModal, setShowInternalShutdownModal] = useState(false);
 
@@ -97,7 +99,7 @@ const Dashboard: React.FC<DashboardProps> = ({ history, onNavigate, onOpenShutdo
              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                {recentArt.map(entry => (
                  <div key={entry.id} className="aspect-square rounded-lg overflow-hidden border border-slate-800 relative group">
-                    <img src={entry.thumbnailUrl} className="w-full h-full object-cover transition-transform group-hover:scale-105" alt="" />
+                    <SafeImage src={entry.thumbnailUrl} className="w-full h-full object-cover transition-transform group-hover:scale-105" onBroken={() => onImageBroken?.(entry.id)} />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/80 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex flex-col justify-end p-3">
                        <span className="text-xs text-white font-medium truncate">{entry.userPrompt}</span>
                        <span className="text-[10px] text-slate-400">{new Date(entry.timestamp).toLocaleDateString()}</span>

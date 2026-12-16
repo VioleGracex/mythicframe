@@ -172,7 +172,7 @@ export default function StudioLayout({ engine }: { engine: any }) {
          <div className="flex-1 flex overflow-hidden relative bg-slate-900">
             {renderCanvas()}
          </div>
-         <HistoryPanel isOpen={engine.showHistory} onClose={() => engine.setShowHistory(false)} history={engine.history} onRestore={engine.handleRestore} onRename={engine.handleRenameHistoryItem} onDelete={engine.handleDeleteHistoryItem} onClearAll={engine.handleClearHistory} />
+         <HistoryPanel isOpen={engine.showHistory} onClose={() => engine.setShowHistory(false)} history={engine.history} onRestore={engine.handleRestore} onRename={engine.handleRenameHistoryItem} onDelete={engine.handleDeleteHistoryItem} onClearAll={engine.handleClearHistory} onImageBroken={engine.markHistoryItemBroken} />
          {renderBottomPanel()}
       </div>
 

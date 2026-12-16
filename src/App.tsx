@@ -119,11 +119,12 @@ export default function App() {
              {engine.mode === 'dashboard' && (
                <Dashboard 
                  history={engine.history} 
+                 onImageBroken={engine.markHistoryItemBroken}
                  onNavigate={engine.setMode} 
                  onOpenShutdown={() => setShowShutdownModal(true)} 
                />
              )}
-             {engine.mode === 'library' && <Library history={engine.history} onRestore={engine.handleRestore} />}
+             {engine.mode === 'library' && <Library history={engine.history} onRestore={engine.handleRestore} onDelete={engine.handleDeleteHistoryItem} onImageBroken={engine.markHistoryItemBroken} brokenCount={engine.brokenHistoryCount} onRemoveBroken={engine.handleRemoveBrokenItems} />}
              {engine.mode === 'downloads' && <Downloads exportHistory={engine.exports.exportHistory} onDelete={engine.exports.handleDeleteExport} onDownloadAgain={engine.exports.handleDownloadAgain} />}
              {engine.mode === 'style-library' && (
                <StyleLibrary 

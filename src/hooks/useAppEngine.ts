@@ -50,7 +50,8 @@ export const useAppEngine = () => {
 
   const {
     history, setHistory, currentHistoryEntry, setCurrentHistoryEntry,
-    addHistoryEntry, handleRestore, handleClearHistory, handleDeleteHistoryItem, handleRenameHistoryItem, createHistoryEntry
+    addHistoryEntry, handleRestore, handleClearHistory, handleDeleteHistoryItem, handleRenameHistoryItem, createHistoryEntry,
+    brokenHistoryCount, markHistoryItemBroken, handleRemoveBrokenItems
   } = useHistory(setMode, updateActiveTab);
 
   const {
@@ -1093,6 +1094,7 @@ export const useAppEngine = () => {
     },
     handleRenameTab, history, showHistory, setShowHistory, currentHistoryEntry,
     handleRestore, handleClearHistory, handleDeleteHistoryItem, handleRenameHistoryItem,
+    brokenHistoryCount, markHistoryItemBroken, handleRemoveBrokenItems,
     apiKeyReady, handleConnect, handleRefreshKey,
     activeProvider, setActiveProvider: handleSelectProvider, providerReady, refreshProviderStatus,
     gameContext, setGameContext, driveConnected, driveFolderId, setDriveFolderId, driveFolderName, setDriveFolderName, handleSaveToDrive,

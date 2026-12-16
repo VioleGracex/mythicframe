@@ -4,6 +4,7 @@ import { HistoryEntry } from '../../types';
 import { exportSingleImage } from '../../services/exportService';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { showInAppConfirm } from '../../services/dialogService';
+import SafeImage from './SafeImage';
 
 interface HistoryPanelProps {
   history: HistoryEntry[];
@@ -13,10 +14,11 @@ interface HistoryPanelProps {
   onRename?: (entry: HistoryEntry, newName: string) => void;
   onDelete?: (id: string) => void;
   onClearAll?: () => void;
+  onImageBroken?: (id: string) => void;
 }
 
 const HistoryPanel: React.FC<HistoryPanelProps> = ({ 
-  history, isOpen, onClose, onRestore, onRename, onDelete, onClearAll 
+  history, isOpen, onClose, onRestore, onRename, onDelete, onClearAll, onImageBroken 
 }) => {
   const { t } = useLanguage();
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -70,7 +72,7 @@ const HistoryPanel: React.FC<HistoryPanelProps> = ({
              history.map((entry) => (
                 <div key={entry.id} className="bg-slate-800 rounded-lg overflow-hidden border border-slate-700 group hover:border-purple-500/50 transition-colors">
                    <div className="relative aspect-video bg-slate-950">
-                      <img src={entry.thumbnailUrl} className="w-full h-full object-cover" loading="lazy" />
+                      <SafeImage src={entry.thumbnailUrl} className="w-full h-full object-cover" loading="lazy" onBroken={() => onImageBroken?.(entry.id)} />
                       <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-2 p-4">
                          <div className="flex gap-2">
                              <button 

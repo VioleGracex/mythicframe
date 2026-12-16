@@ -46,6 +46,23 @@ try {
   // column already exists
 }
 
+// Startup sweep: drop asset rows whose image file under /outputs/ no longer exists on disk.
+try {
+  const rows = db.prepare("SELECT id, imageUrl FROM assets").all() as { id: string; imageUrl: string | null }[];
+  const missing = rows.filter(r => {
+    if (!r.imageUrl) return true;
+    if (!r.imageUrl.startsWith("/outputs/")) return false; // remote or data URLs: leave alone
+    return !fs.existsSync(path.join(__dirname, decodeURIComponent(r.imageUrl.split("?")[0])));
+  });
+  if (missing.length > 0) {
+    const del = db.prepare("DELETE FROM assets WHERE id = ?");
+    db.transaction(() => missing.forEach(r => del.run(r.id)))();
+    console.log(`[Assets] Removed ${missing.length} asset record(s) whose image file is missing.`);
+  }
+} catch (e) {
+  console.warn("[Assets] Missing-file sweep failed:", e);
+}
+
 function syncMcpBuild() {
   const mcpSrcPath = path.join(__dirname, "src", "mcp", "index.ts");
   const mcpOutPath = path.join(__dirname, "mcp-server", "index.js");

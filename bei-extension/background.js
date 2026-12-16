@@ -534,8 +534,19 @@ let currentProjectDir = DEFAULT_PROJECT_DIR;
 let projectDirManual = false; // true once the user saves a folder in the popup
 let storedDefaultModelQuality = 'auto';
 let storedDefaultAspectRatio = '1:1';
+let cleanCutoutMode = true;
+
+const CLEAN_CUTOUT_MARKER = '[CLEAN CUTOUT SILHOUETTE]';
+const CLEAN_CUTOUT_DIRECTIVE = `\n${CLEAN_CUTOUT_MARKER}: Design for clean 1-click background removal. Group hair into solid, cohesive, chunky locks with NO loose stray hairs and NO tiny enclosed background holes between hair strands, ropes, straps, chains, fingers, or weapon gaps; keep ropes, belts, and accessories flush against the body/clothing. Render a crisp, hard-edged outer silhouette with zero glowing aura, mist, floating particles, soft rim-light bleed, or semi-transparent anti-aliased white/pink/green edge fringes. Place on a pure, flat, uniform solid #FFFFFF background with zero gradients, zero floor/cast shadows, and zero background color spill onto character edges.`;
+
+function applyCleanCutoutDirective(prompt, mode = 'image') {
+  if (!cleanCutoutMode || !prompt || typeof prompt !== 'string') return prompt;
+  if (mode === 'gif' || mode === 'animate' || mode === 'text') return prompt;
+  if (prompt.includes(CLEAN_CUTOUT_MARKER)) return prompt;
+  return `${prompt}${CLEAN_CUTOUT_DIRECTIVE}`;
+}
 if (chrome.storage && chrome.storage.local) {
-  chrome.storage.local.get(['mythicProjectDir', 'mythicProjectDirManual', 'mythicKnownGoogleAccounts', 'defaultModelQuality', 'defaultAspectRatio'], (result) => {
+  chrome.storage.local.get(['mythicProjectDir', 'mythicProjectDirManual', 'mythicKnownGoogleAccounts', 'defaultModelQuality', 'defaultAspectRatio', 'cleanCutoutMode'], (result) => {
     if (result && result.mythicProjectDir) {
       currentProjectDir = result.mythicProjectDir;
     }
@@ -545,6 +556,9 @@ if (chrome.storage && chrome.storage.local) {
     }
     if (result && result.defaultAspectRatio) {
       storedDefaultAspectRatio = result.defaultAspectRatio;
+    }
+    if (result && typeof result.cleanCutoutMode === 'boolean') {
+      cleanCutoutMode = result.cleanCutoutMode;
     }
     if (result && Array.isArray(result.mythicKnownGoogleAccounts)) {
       result.mythicKnownGoogleAccounts.forEach(acc => {
@@ -562,6 +576,9 @@ if (chrome.storage && chrome.storage.local) {
         if (changes.defaultModelQuality) storedDefaultModelQuality = changes.defaultModelQuality.newValue || 'auto';
         if (changes.defaultAspectRatio) storedDefaultAspectRatio = changes.defaultAspectRatio.newValue || '1:1';
         if (changes.mythicProjectDir) currentProjectDir = changes.mythicProjectDir.newValue || DEFAULT_PROJECT_DIR;
+        if (changes.cleanCutoutMode && typeof changes.cleanCutoutMode.newValue === 'boolean') {
+          cleanCutoutMode = changes.cleanCutoutMode.newValue;
+        }
       }
     });
   }
@@ -729,7 +746,13 @@ async function scanGoogleAccounts() {
 /**
  * Fetches Google accounts directly from Google session ListAccounts endpoint if available
  */
-async function refreshGoogleAccountsList() {
+let lastAccountsRefreshAt = 0;
+const ACCOUNTS_REFRESH_INTERVAL_MS = 60000;
+
+async function refreshGoogleAccountsList(force = false) {
+  // Network round trip to accounts.google.com: at most once a minute unless forced.
+  if (!force && Date.now() - lastAccountsRefreshAt < ACCOUNTS_REFRESH_INTERVAL_MS) return;
+  lastAccountsRefreshAt = Date.now();
   try {
     const res = await fetch("https://accounts.google.com/ListAccounts?json=standard", {
       credentials: "include"
@@ -864,7 +887,7 @@ async function connectBridge() {
       updateBadge(true);
 
       // Refresh Google accounts list from session
-      await refreshGoogleAccountsList();
+      await refreshGoogleAccountsList(true);
 
       // Inject into any existing tabs immediately so they are ready
       await injectAllExistingTabs();
@@ -1093,18 +1116,42 @@ async function extractTabEmail(tabId, target, accountSlot = 0) {
   return "";
 }
 
-async function discoverTabs() {
+// Concurrent callers (e.g. the popup sends GET_WORKER_STATUS and QUERY_TABS_STATUS at once)
+// share one in-flight scan instead of each probing every tab.
+let discoverTabsInFlight = null;
+function discoverTabs() {
+  if (!discoverTabsInFlight) {
+    discoverTabsInFlight = discoverTabsUncached().finally(() => { discoverTabsInFlight = null; });
+  }
+  return discoverTabsInFlight;
+}
+
+// Discarded tabs can't answer messages or run scripts; probing them only adds timeouts.
+function tabEmailFor(tab, target, slot) {
+  if (tab.discarded) return Promise.resolve(tabEmailsCache.get(tab.id) || null);
+  return extractTabEmail(tab.id, target, slot);
+}
+
+async function discoverTabsUncached() {
   await refreshGoogleAccountsList();
   const tabsList = [];
 
   try {
-    const allTabs = await chrome.tabs.query({});
-    for (const tab of allTabs) {
-      if (!tab.url || !tab.id) continue;
+    const allTabs = (await chrome.tabs.query({})).filter(t => t.url && t.id &&
+      (t.url.includes("gemini.google.com") || t.url.includes("chatgpt.com")));
+    // Probe all AI tabs in parallel rather than one after another.
+    const emails = await Promise.all(allTabs.map(t => {
+      if (t.url.includes("gemini.google.com")) {
+        const m = t.url.match(/\/u\/(\d+)/);
+        return tabEmailFor(t, "gemini", m ? parseInt(m[1], 10) : 0);
+      }
+      return tabEmailFor(t, "chatgpt", 0);
+    }).map(p => p.catch(() => null)));
+    for (const [i, tab] of allTabs.entries()) {
       if (tab.url.includes("gemini.google.com")) {
         const slotMatch = tab.url.match(/\/u\/(\d+)/);
         const slot = slotMatch ? parseInt(slotMatch[1], 10) : 0;
-        const email = await extractTabEmail(tab.id, "gemini", slot);
+        const email = emails[i];
         if (email && !isSystemEmail(email)) {
           upsertAccount(slot, { slot, email, name: email });
         }
@@ -1124,7 +1171,7 @@ async function discoverTabs() {
           active: tab.active
         });
       } else if (tab.url.includes("chatgpt.com")) {
-        const email = await extractTabEmail(tab.id, "chatgpt", 0);
+        const email = emails[i];
         const chatInfo = tabChatHistory.get(tab.id);
         const rawTitle = (tab.title || '').replace(/^ChatGPT\s*[-–—|•]\s*/i, '').replace(/\s*[-–—|•]\s*ChatGPT$/i, '').trim();
         const chatName = chatInfo?.chatName || (rawTitle && rawTitle.toLowerCase() !== 'chatgpt' ? rawTitle : 'New Chat');
@@ -1632,6 +1679,7 @@ async function findOrCreateTab(target, accountSlot = 0, tabMode = 'new_window_gr
  * 4. 100% eliminates "Receiving end does not exist" failure
  */
 async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds = 900, accountSlot = 0, images = [], tabMode = 'new_window_group', bringTabToFront = false, aspectRatio = '1:1', quality = 'ultra_original', modelQuality = 'auto', chatSessionMode = 'same_chat', mode = 'image') {
+  prompt = applyCleanCutoutDirective(prompt, mode);
   // Step 1: Attempt direct message dispatch with script injection
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
@@ -3560,6 +3608,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "RECONNECT_BRIDGE") {
     connectBridge();
     sendResponse({ status: "reconnecting" });
+    return true;
+  }
+
+  if (message.type === "GET_CLEAN_CUTOUT_MODE") {
+    sendResponse({ enabled: cleanCutoutMode });
+    return true;
+  }
+
+  if (message.type === "SET_CLEAN_CUTOUT_MODE") {
+    cleanCutoutMode = Boolean(message.enabled);
+    if (chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ cleanCutoutMode });
+    }
+    sendResponse({ success: true, enabled: cleanCutoutMode });
     return true;
   }
 

@@ -2,13 +2,19 @@
 import React, { useState } from 'react';
 import { HistoryEntry } from '../../types';
 import { exportSingleImage } from '../../services/exportService';
+import { showInAppConfirm } from '../../services/dialogService';
+import SafeImage from '../ui/SafeImage';
 
 interface LibraryProps {
   history: HistoryEntry[];
   onRestore: (entry: HistoryEntry) => void;
+  onDelete?: (id: string) => void;
+  onImageBroken?: (id: string) => void;
+  brokenCount?: number;
+  onRemoveBroken?: () => Promise<number>;
 }
 
-const Library: React.FC<LibraryProps> = ({ history, onRestore }) => {
+const Library: React.FC<LibraryProps> = ({ history, onRestore, onDelete, onImageBroken, brokenCount = 0, onRemoveBroken }) => {
   const [filter, setFilter] = useState<string>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [isDownloading, setIsDownloading] = useState(false);
@@ -63,6 +69,23 @@ const Library: React.FC<LibraryProps> = ({ history, onRestore }) => {
       }
   };
 
+  const handleRemoveBroken = async () => {
+      if (!onRemoveBroken) return;
+      const ok = await showInAppConfirm(
+          `Remove ${brokenCount} item${brokenCount === 1 ? '' : 's'} whose image file can no longer be found? This only removes them from your history.`,
+          { title: 'Remove Missing Images', isDestructive: true }
+      );
+      if (ok) await onRemoveBroken();
+  };
+
+  const handleDeleteOne = async (entry: HistoryEntry) => {
+      if (!onDelete) return;
+      const ok = await showInAppConfirm('Delete this item from your library?', { title: 'Delete Asset', isDestructive: true });
+      if (!ok) return;
+      onDelete(entry.id);
+      setSelectedIds(prev => { const next = new Set(prev); next.delete(entry.id); return next; });
+  };
+
   return (
     <div className="flex-1 bg-slate-950 p-8 flex flex-col overflow-hidden">
        <div className="flex items-center justify-between mb-6 shrink-0">
@@ -90,6 +113,16 @@ const Library: React.FC<LibraryProps> = ({ history, onRestore }) => {
                   </div>
               )}
           </div>
+          <div className="flex items-center gap-3">
+          {brokenCount > 0 && onRemoveBroken && (
+              <button
+                 onClick={handleRemoveBroken}
+                 className="px-3 py-1.5 bg-amber-950/40 hover:bg-amber-900/60 border border-amber-500/30 text-amber-300 text-xs font-bold rounded-lg transition-all flex items-center gap-2"
+                 title="Some saved items point to images that no longer exist"
+              >
+                 <i className="fa-solid fa-broom" /> Remove {brokenCount} missing
+              </button>
+          )}
           <div className="flex bg-slate-900 rounded-lg p-1 border border-slate-800">
              {['all', 'illustration', 'frame', 'background', 'fullcard', 'batch'].map(f => (
                 <button
@@ -100,6 +133,7 @@ const Library: React.FC<LibraryProps> = ({ history, onRestore }) => {
                    {f}
                 </button>
              ))}
+          </div>
           </div>
        </div>
        
@@ -123,7 +157,7 @@ const Library: React.FC<LibraryProps> = ({ history, onRestore }) => {
                      </div>
                      
                      <div className="aspect-square relative bg-black/20">
-                        <img src={entry.thumbnailUrl} className="w-full h-full object-cover" loading="lazy" />
+                        <SafeImage src={entry.thumbnailUrl} className="w-full h-full object-cover" loading="lazy" onBroken={() => onImageBroken?.(entry.id)} />
                         <div className="absolute inset-0 bg-black/70 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:bg-black/60 transition-opacity flex items-center justify-center gap-2">
                             <button 
                                onClick={(e) => { e.stopPropagation(); setFullScreenImage(entry.thumbnailUrl); }}
@@ -157,6 +191,15 @@ const Library: React.FC<LibraryProps> = ({ history, onRestore }) => {
                             >
                                <i className="fa-solid fa-download" />
                             </button>
+                            {onDelete && (
+                               <button
+                                  onClick={(e) => { e.stopPropagation(); handleDeleteOne(entry); }}
+                                  className="w-8 h-8 rounded-full bg-red-900/80 text-red-200 flex items-center justify-center hover:bg-red-700 hover:text-white"
+                                  title="Delete"
+                               >
+                                  <i className="fa-solid fa-trash" />
+                               </button>
+                            )}
                         </div>
                         <div className="absolute top-2 left-2 flex gap-1 pointer-events-none">
                            <div className="px-2 py-0.5 bg-black/50 backdrop-blur rounded text-[10px] text-white uppercase font-bold tracking-wider">

@@ -494,4 +494,47 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('reloadExtBtn')?.addEventListener('click', () => {
     chrome.runtime.reload();
   });
+
+  // Character Cutout Mode toggle & 1-click cancel
+  const cutoutToggle = document.getElementById('cutoutModeToggle');
+  const cutoutBadge = document.getElementById('cutoutModeBadge');
+  const cancelCutoutBtn = document.getElementById('cancelCutoutModeBtn');
+
+  function renderCutoutModeUI(enabled) {
+    if (cutoutToggle) cutoutToggle.checked = Boolean(enabled);
+    if (cutoutBadge) {
+      cutoutBadge.textContent = enabled ? 'Active' : 'Off';
+      cutoutBadge.className = enabled ? 'badge badge-connected' : 'badge badge-disconnected';
+    }
+    if (cancelCutoutBtn) {
+      if (enabled) {
+        cancelCutoutBtn.textContent = 'Cancel Cutout Mode (Turn Off)';
+        cancelCutoutBtn.className = 'action-btn action-btn-danger';
+      } else {
+        cancelCutoutBtn.textContent = 'Enable Cutout Mode';
+        cancelCutoutBtn.className = 'action-btn action-btn-accent';
+      }
+    }
+  }
+
+  function setCutoutMode(enabled) {
+    const next = Boolean(enabled);
+    renderCutoutModeUI(next);
+    chrome.storage.local.set({ cleanCutoutMode: next });
+    chrome.runtime.sendMessage({ type: 'SET_CLEAN_CUTOUT_MODE', enabled: next });
+  }
+
+  chrome.storage.local.get(['cleanCutoutMode'], (res) => {
+    const initial = (res && typeof res.cleanCutoutMode === 'boolean') ? res.cleanCutoutMode : true;
+    renderCutoutModeUI(initial);
+  });
+
+  cutoutToggle?.addEventListener('change', (e) => {
+    setCutoutMode(e.target.checked);
+  });
+
+  cancelCutoutBtn?.addEventListener('click', () => {
+    const currentlyEnabled = cutoutToggle ? cutoutToggle.checked : true;
+    setCutoutMode(!currentlyEnabled);
+  });
 });

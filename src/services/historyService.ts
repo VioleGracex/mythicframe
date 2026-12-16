@@ -1,5 +1,5 @@
 import { HistoryEntry, WorkspaceTab } from "../types";
-import { optimizeBase64Image } from "../utils/imageUtils";
+import { optimizeBase64Image, blobUrlToBase64 } from "../utils/imageUtils";
 
 const DB_NAME = 'MythicFrameDB';
 const DB_VERSION = 3;
@@ -63,8 +63,43 @@ const openDB = (): Promise<IDBDatabase> => {
   });
 };
 
+// blob: URLs live only in memory and die on reload. Store a data URL instead.
+const persistBlobUrl = async (url: string): Promise<string> => {
+  if (!url || !url.startsWith('blob:')) return url;
+  try {
+    return await blobUrlToBase64(url);
+  } catch {
+    return url;
+  }
+};
+
+// True when an entry's image can never load again (no path, or an in-memory blob: link from a past page load).
+export const isDeadThumbnail = (url?: string | null): boolean =>
+  !url || typeof url !== 'string' || url.trim() === '' || url.startsWith('blob:') ||
+  (url.startsWith('data:') && url.length < 100);
+
+// Resolves false if the image fails to load or times out.
+export const probeImage = (url: string, timeoutMs = 10000): Promise<boolean> =>
+  new Promise(resolve => {
+    const img = new Image();
+    const timer = setTimeout(() => { img.src = ''; resolve(false); }, timeoutMs);
+    img.onload = () => { clearTimeout(timer); resolve(true); };
+    img.onerror = () => { clearTimeout(timer); resolve(false); };
+    img.src = url;
+  });
+
+// Same-origin paths (e.g. /outputs/...) — a failed load means the file is gone, not a network blip.
+export const isLocalUrl = (url: string): boolean =>
+  url.startsWith('/') || url.startsWith(window.location.origin);
+
 export const saveToHistory = async (entry: HistoryEntry): Promise<void> => {
   try {
+    entry.thumbnailUrl = await persistBlobUrl(entry.thumbnailUrl);
+    if (entry.referenceAssets && entry.referenceAssets.length > 0) {
+      entry.referenceAssets = await Promise.all(entry.referenceAssets.map(async (ref) =>
+        ref.url && ref.url.startsWith('blob:') ? { ...ref, url: await persistBlobUrl(ref.url) } : ref
+      ));
+    }
     // Compress thumbnail if needed to save IDB space
     if (entry.thumbnailUrl && entry.thumbnailUrl.startsWith('data:image')) {
       try {
