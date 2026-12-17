@@ -126,7 +126,7 @@ function parseLimitReset(text, now = Date.now()) {
 
 function classifyLimit(text) {
   const t = String(text || '');
-  if (/limit resets|reached your (daily |image |usage )?limit|(daily|usage|image generation) limit reached|exceeded your (limit|quota)|hit your limit|create more images|дневной лимит|лимит исчерпан/i.test(t)) return 'hard';
+  if (/limit reached\W+resets|limit resets|reached your (daily |image |usage )?limit|(daily|usage|image generation) limit reached|exceeded your (limit|quota)|hit your limit|create more images|дневной лимит|лимит исчерпан/i.test(t)) return 'hard';
   return 'transient';
 }
 
@@ -1687,7 +1687,7 @@ async function findOrCreateTab(target, accountSlot = 0, tabMode = 'new_window_gr
  * 3. If needed, opens a fresh background tab and dispatches
  * 4. 100% eliminates "Receiving end does not exist" failure
  */
-async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds = 900, accountSlot = 0, images = [], tabMode = 'new_window_group', bringTabToFront = false, aspectRatio = '1:1', quality = 'ultra_original', modelQuality = 'auto', chatSessionMode = 'same_chat', mode = 'image') {
+async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds = 900, accountSlot = 0, images = [], tabMode = 'new_window_group', bringTabToFront = false, aspectRatio = '1:1', quality = 'ultra_original', modelQuality = 'auto', chatSessionMode = 'same_chat', mode = 'image', ownSnippet = '') {
   prompt = applyCleanCutoutDirective(prompt, mode, jobId);
   // Step 1: Attempt direct message dispatch with script injection
   for (let attempt = 1; attempt <= 2; attempt++) {
@@ -1697,7 +1697,7 @@ async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds 
         const timer = setTimeout(() => reject(new Error('tabs.sendMessage timeout after 4s')), 4000);
         chrome.tabs.sendMessage(tabId, {
           action: "EXECUTE_PROMPT",
-          data: { jobId, target, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode }
+          data: { jobId, target, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode, ownSnippet }
         }, (response) => {
           clearTimeout(timer);
           if (chrome.runtime.lastError) {
@@ -1729,7 +1729,7 @@ async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds 
       const timer = setTimeout(() => reject(new Error('tabs.sendMessage reload attempt timeout after 4s')), 4000);
       chrome.tabs.sendMessage(tabId, {
         action: "EXECUTE_PROMPT",
-        data: { jobId, target, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode }
+        data: { jobId, target, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode, ownSnippet }
       }, (response) => {
         clearTimeout(timer);
         if (chrome.runtime.lastError) {
@@ -1752,17 +1752,17 @@ async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds 
   try {
     const results = await chrome.scripting.executeScript({
       target: { tabId },
-      func: (jId, pText, tSec, imgs, qVal, arVal, mqVal, csMode, mdVal) => {
+      func: (jId, pText, tSec, imgs, qVal, arVal, mqVal, csMode, mdVal, snip) => {
         if (typeof window.__MYTHIC_BEI_EXECUTE_PROMPT__ === 'function') {
-          window.__MYTHIC_BEI_EXECUTE_PROMPT__(jId, pText, tSec, imgs, qVal, arVal, mqVal, 0, csMode, mdVal);
+          window.__MYTHIC_BEI_EXECUTE_PROMPT__(jId, pText, tSec, imgs, qVal, arVal, mqVal, 0, csMode, mdVal, snip);
           return { success: true, method: 'global_fn' };
         }
         window.dispatchEvent(new CustomEvent('__MYTHIC_BEI_EXECUTE_PROMPT__', {
-          detail: { jobId: jId, prompt: pText, timeoutSeconds: tSec, images: imgs, quality: qVal, aspectRatio: arVal, modelQuality: mqVal, chatSessionMode: csMode, mode: mdVal }
+          detail: { jobId: jId, prompt: pText, timeoutSeconds: tSec, images: imgs, quality: qVal, aspectRatio: arVal, modelQuality: mqVal, chatSessionMode: csMode, mode: mdVal, ownSnippet: snip }
         }));
         return { success: true, method: 'custom_event' };
       },
-      args: [jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode]
+      args: [jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode, ownSnippet]
     });
 
     if (results && results[0] && results[0].result && results[0].result.success) {
@@ -1943,6 +1943,11 @@ function decideChatMode(tab, job) {
   return ['same_chat', 'same project, chat healthy'];
 }
 
+/** Start of the prompt as words only; the content script checks the chat's last message contains it. */
+function promptSnippet(prompt) {
+  return String(prompt || '').toLowerCase().replace(/[^a-z0-9а-яё]+/gi, ' ').trim().slice(0, 50).trim();
+}
+
 function noteChatTurn(tabId, job, chatMode) {
   const now = Date.now();
   const h = hashPrompt(job.prompt);
@@ -1952,6 +1957,7 @@ function noteChatTurn(tabId, job, chatMode) {
   }
   s.regenCount = (s.lastPromptHash === h) ? (s.regenCount || 0) + 1 : 0;
   s.lastPromptHash = h;
+  s.lastPromptSnippet = promptSnippet(job.prompt);
   s.turns = (s.turns || 0) + 1;
   s.lastUsedAt = now;
   s.lastAspectRatio = job.aspectRatio || s.lastAspectRatio;
@@ -2521,6 +2527,8 @@ async function startJobOnTab(job, tabId) {
   }
 
   const [chatMode, chatReason] = decideChatMode(tab, job);
+  // What this device sent last in the chat; lets the tab spot a chat another device has written into.
+  const ownSnippet = chatMode === 'same_chat' ? ((tabChatState.get(tabId) || {}).lastPromptSnippet || '') : '';
   await prepareWorkerTab(tab, target, accountSlot, chatMode, tabMode, bringTabToFront);
   if (cancelledJobIds.has(jobId)) throw new Error('Job was cancelled before it started');
 
@@ -2559,7 +2567,7 @@ async function startJobOnTab(job, tabId) {
   const live = activeJobs.get(jobId);
   if (live) live.dispatching = true;
   try {
-    await dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds, accountSlot, images, tabMode, bringTabToFront, aspectRatio, quality, modelQuality, chatMode, job.mode || 'image');
+    await dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds, accountSlot, images, tabMode, bringTabToFront, aspectRatio, quality, modelQuality, chatMode, job.mode || 'image', ownSnippet);
   } finally {
     const j = activeJobs.get(jobId);
     if (j) j.dispatching = false;
@@ -3333,6 +3341,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "CHAT_SESSION_RESET") {
+    const { jobId, reason } = message.data || {};
+    const job = activeJobs.get(jobId);
+    if (job) {
+      job.chatMode = 'new_chat';
+      job.chatReason = reason;
+      const st = job.tabId ? tabChatState.get(job.tabId) : null;
+      if (st) { st.turns = 1; st.chatId = null; st.badStreak = 0; st.regenCount = 0; persistTabChatState(); }
+      emitAuditLog('CHAT_RESET', `Job ${jobId}: started a new chat on tab ${job.tabId} (${reason})`, { jobId, tabId: job.tabId, target: job.target, accountSlot: job.accountSlot });
+    }
+    sendResponse({ ack: true });
+    return true;
+  }
+
   if (message.type === "PROMPT_SUBMITTED") {
     const { jobId, chatUrl } = message.data || {};
     if (activeJobs.has(jobId)) {
@@ -3478,13 +3500,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "GENERATION_FAILED") {
-    const { jobId, error, isRateLimited, limitKind, limitText } = message.data;
+    const { jobId, isRateLimited, limitKind, limitText } = message.data;
+    let error = message.data.error;
     const rateLimited = Boolean(isRateLimited || /quota|limit reached|limit resets|rate limit/i.test(error || ''));
     const job = finishJob(jobId, rateLimited ? 'rate_limited' : 'failed', error);
 
     if (rateLimited && job && job.target) {
       const slot = job.accountSlot ?? 0;
-      markSlotExhausted(job.target, slot, { kind: limitKind, text: limitText || error });
+      const limit = markSlotExhausted(job.target, slot, { kind: limitKind, text: limitText || error });
+      if (limit) {
+        const clock = new Date(limit.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        error = `${error} [slot ${slot} skipped until ${clock}, in ${formatDuration(limit.until - Date.now())}${limit.parsed ? '' : ', estimated'}]`;
+      }
       rerouteQueuedJobsOffSlot(job.target, slot);
       // Retry this job once on another account instead of failing it.
       if (job.target === 'gemini' && !job.limitRerouted) {

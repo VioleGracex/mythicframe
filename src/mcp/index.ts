@@ -476,6 +476,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             transparentBackground: { type: "boolean", description: "Isolate the subject on flat white for background removal" },
             cleanBackground: { type: "boolean", description: "Alias for transparentBackground" },
             chatSessionMode: { type: "string", enum: ["same_chat", "temporary_chat", "new_chat"], description: "'same_chat' reuses the thread (consistency, default); 'new_chat' for unrelated subjects or after a refusal" },
+            projectId: { type: "string", description: "Short label for the project or subject, e.g. 'harpy-sniper'. Keep it the same while iterating on one subject; use a new one for unrelated work, which always starts a new chat. Default: the caller's project folder name." },
             dispatchMode: { type: "string", enum: ["single", "multi"], description: "'multi' spreads batch work across idle accounts; default 'single'" },
             mode: { type: "string", enum: ["image", "gif", "animate", "restyle", "design", "visualize"], description: "'image' (default); 'gif' animated GIF; 'animate' animates the reference; 'restyle' re-renders the reference; 'design' graphic/layout; 'visualize' explanatory visual" },
             timeoutSeconds: { type: "number", description: "Default 480. Use 600+ for gif/animate." }
@@ -503,6 +504,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             accountSlot: { type: "number" },
             preferredEmail: { type: "string", description: "Route to this account email" },
             chatSessionMode: { type: "string", enum: ["same_chat", "temporary_chat", "new_chat"], description: "Default 'same_chat'" },
+            projectId: { type: "string", description: "Short label for the project or subject, e.g. 'harpy-sniper'. Keep it the same while iterating on one subject; use a new one for unrelated work, which always starts a new chat. Default: the caller's project folder name." },
             dispatchMode: { type: "string", enum: ["single", "multi"] },
             mode: { type: "string", enum: ["image", "gif", "animate", "restyle", "design", "visualize"], description: "BEI generation mode (default 'image')" },
             timeoutSeconds: { type: "number", description: "BEI timeout (default 480)" }
@@ -676,6 +678,7 @@ async function runBEIGeneration(args: any, prompt: string, wantTransparent: bool
     quality: args.quality || 'ultra_original',
     dispatchMode: args.dispatchMode || 'single',
     chatSessionMode: args.chatSessionMode || 'same_chat',
+    projectId: typeof args.projectId === 'string' && args.projectId.trim() ? args.projectId.trim().slice(0, 100) : undefined,
     mode: genMode as any,
     timeoutSeconds: args.timeoutSeconds || 480,
     // Only explicit cutout requests get the extension's Character Cutout directive.

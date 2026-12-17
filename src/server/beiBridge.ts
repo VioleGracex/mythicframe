@@ -344,7 +344,7 @@ export class BEIBridgeServer {
   private pendingVerifyTabRequests = new Map<string, { resolve: (val: any) => void; reject: (err: any) => void; timer: any }>();
   private pendingLibraryRequests = new Map<string, { resolve: (val: any) => void; reject: (err: any) => void; timer: any }>();
   private lastHeartbeat = Date.now();
-  private extensionVersion = '1.5.6';
+  private extensionVersion = ''; // set when the extension says hello
   // The bridge runs inside the MythicFrame project, so its own folder is the source of truth.
   private projectDir = detectMythicFrameRoot();
   public latestProgress: Record<string, { step: string; detail: string; timestamp: number }> = {};

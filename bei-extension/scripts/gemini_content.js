@@ -290,6 +290,36 @@
     return '';
   }
 
+  // Gemini's quota banner above the input box: "Limit reached · Resets 4:15 PM".
+  const COMPOSER_LIMIT_RE = /limit reached|reached your (daily |image |usage )?limit|limit resets|лимит (исчерпан|достигнут)|достигнут[а-я ]*лимит/i;
+
+  /** Text of Gemini's in-composer limit banner, or ''. findLimitReply skips the input area, so this reads it. */
+  function findComposerLimitBanner() {
+    const composer = getComposerElement();
+    if (!composer) return '';
+    const own = (composer.innerText || composer.textContent || '').trim();
+    let node = composer.parentElement;
+    for (let depth = 0; node && depth < 10; depth++, node = node.parentElement) {
+      if (node.matches && node.matches('model-response, user-query, main, body')) break;
+      let text = node.innerText || node.textContent || '';
+      if (own) text = text.split(own).join(' ');
+      if (text.length > 1200) break;
+      const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+      const i = lines.findIndex(l => l.length < 200 && COMPOSER_LIMIT_RE.test(l));
+      if (i >= 0) {
+        let out = lines[i];
+        if (!/reset|сброс/i.test(out) && lines[i + 1] && /reset|сброс/i.test(lines[i + 1])) out += ' · ' + lines[i + 1];
+        return out.slice(0, 200);
+      }
+    }
+    return '';
+  }
+
+  /** Lower-case words only, so markdown and punctuation differences don't matter when comparing prompts. */
+  function normalizeForMatch(s) {
+    return String(s || '').toLowerCase().replace(/[^a-z0-9а-яё]+/gi, ' ').trim();
+  }
+
   const GEMINI_CANCELLATION_PATTERNS = [
     /response generation stopped/i,
     /generation stopped/i,
@@ -1852,7 +1882,7 @@
     }
   }
 
-  async function executePrompt(jobId, prompt, timeoutSeconds = 150, images = [], quality = "ultra_original", aspectRatio = "1:1", modelQuality = "auto", retryCount = 0, chatSessionMode = "same_chat", mode = "image") {
+  async function executePrompt(jobId, prompt, timeoutSeconds = 150, images = [], quality = "ultra_original", aspectRatio = "1:1", modelQuality = "auto", retryCount = 0, chatSessionMode = "same_chat", mode = "image", prevOwnSnippet = "") {
     const animatedMode = mode === "gif" || mode === "animate";
     // Deduplication guard: ignore redundant dispatches for the exact same active jobId
     if (activeRunningJobId === jobId && (window.__MYTHIC_BEI_ACTIVE_INTERVAL__)) {
@@ -1895,6 +1925,19 @@
       return;
     }
 
+    // Same account on another device: Gemini syncs chats, so this thread may now hold that device's prompts.
+    // The last message must be the one this device sent; otherwise start a chat of our own.
+    if (chatSessionMode === 'same_chat' && retryCount === 0 && prevOwnSnippet && window.location.pathname.match(/\/app\/[a-zA-Z0-9_-]{8,}/)) {
+      const queries = document.querySelectorAll('user-query');
+      const last = queries[queries.length - 1];
+      const lastText = last ? normalizeForMatch(last.textContent) : '';
+      if (lastText && !lastText.includes(prevOwnSnippet)) {
+        chatSessionMode = 'new_chat';
+        console.log('[MythicFrame BEI] The last message in this chat was not sent from this device. Starting a new chat.');
+        try { chrome.runtime.sendMessage({ type: 'CHAT_SESSION_RESET', data: { jobId, reason: 'chat has newer messages from another device' } }); } catch (e) {}
+      }
+    }
+
     // Only if chatSessionMode === 'new_chat' and currently in an existing conversation thread, start a clean chat!
     if (chatSessionMode === 'new_chat' && window.location.pathname.match(/\/app\/[a-zA-Z0-9_-]{8,}/)) {
       const newChatBtn = document.querySelector('button[aria-label*="New chat" i], a[aria-label*="New chat" i], [data-test-id="new-chat-button"], a[href="/app"], a[href*="/app"]');
@@ -1904,6 +1947,21 @@
         await new Promise(r => setTimeout(r, 1500));
         composer = await waitForComposer(10000) || composer;
       }
+    }
+
+    // The account is out of image quota: Gemini shows a banner above the input box. Don't send.
+    const limitBanner = findComposerLimitBanner();
+    if (limitBanner) {
+      activeRunningJobId = null;
+      if (keepAlivePort) keepAlivePort.disconnect();
+      console.warn(`[MythicFrame BEI] Account limit banner before sending: "${limitBanner}"`);
+      try {
+        chrome.runtime.sendMessage({
+          type: 'GENERATION_FAILED',
+          data: { jobId, error: `Gemini account limit reached: "${limitBanner}"`, isRateLimited: true, limitKind: 'hard', limitText: limitBanner }
+        });
+      } catch (e) {}
+      return;
     }
 
     // Always clear the composer of any previous dirty text or failed attachment chips before starting!
@@ -2329,7 +2387,9 @@
         const currentModelResponses = Array.from(document.querySelectorAll('model-response, message-content, [data-test-id*="model-response"], [data-test-id*="response"], .model-response-text, .response-container, conversation-turn'))
           .filter(r => !r.closest('user-query, .user-query, .chat-input-container'));
 
-        const limitReply = findLimitReply(existingResponses);
+        // The input-box banner only counts when Gemini gave no reply at all (it can also appear right after a successful last image).
+        const gotNewReply = currentModelResponses.some(r => !existingResponses.has(r));
+        const limitReply = findLimitReply(existingResponses) || (!gotNewReply && elapsed > 4000 ? findComposerLimitBanner() : '');
         if (limitReply) {
           clearInterval(checkInterval);
           if (window.__MYTHIC_BEI_ACTIVE_INTERVAL__ === checkInterval) window.__MYTHIC_BEI_ACTIVE_INTERVAL__ = null;
@@ -2909,8 +2969,8 @@
   // CustomEvent listener for direct dispatch from executeScript
   window.addEventListener('__MYTHIC_BEI_EXECUTE_PROMPT__', (e) => {
     if (e.detail) {
-      const { jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode } = e.detail;
-      executePrompt(jobId, prompt, timeoutSeconds, images, quality || 'ultra_original', aspectRatio || '1:1', modelQuality || 'auto', 0, chatSessionMode || 'same_chat', mode || 'image');
+      const { jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode, ownSnippet } = e.detail;
+      executePrompt(jobId, prompt, timeoutSeconds, images, quality || 'ultra_original', aspectRatio || '1:1', modelQuality || 'auto', 0, chatSessionMode || 'same_chat', mode || 'image', ownSnippet || '');
     }
   });
 
@@ -2981,8 +3041,8 @@
     }
 
     if (request.action === 'EXECUTE_PROMPT') {
-      const { jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode } = request.data || {};
-      executePrompt(jobId, prompt, timeoutSeconds, images, quality || 'ultra_original', aspectRatio || '1:1', modelQuality || 'auto', 0, chatSessionMode || 'same_chat', mode || 'image');
+      const { jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode, ownSnippet } = request.data || {};
+      executePrompt(jobId, prompt, timeoutSeconds, images, quality || 'ultra_original', aspectRatio || '1:1', modelQuality || 'auto', 0, chatSessionMode || 'same_chat', mode || 'image', ownSnippet || '');
       sendResponse({ success: true, started: true });
       return true;
     }

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.8.0] — 2026-12-17 *(BEI Extension v1.8.0)*
+
+The app, MCP server and BEI extension now share one version number.
+
+### Fixed
+- **Gemini quota banner not detected**: "Limit reached · Resets 4:15 PM" above the input box is now read before sending and while waiting. The prompt is not sent, the account is skipped until the reset time Gemini shows, and the error says when it resets.
+- **Two PCs on the same Google account sharing one chat**: before reusing a chat, the tab checks that the last message in it was sent from this device. If the other device wrote into it, a new chat is started.
+- **History images that lost their file**: removed on load, with a "Remove missing" action in the Library; the extension popup opens faster.
+- **Prompt bugs**: Cutout Mode only applies to cutout jobs, custom art styles are no longer swapped for a built-in one, framing words ("dressed as", "desk") no longer trigger the wrong shot, continuity flags read as sentences.
+
+### Changed
+- **Shorter prompts** with shared "avoid" lines; one default aspect ratio (1:1), unsupported ratios snap to the nearest one; Turnaround uses the selected engine.
+- **MCP**: `prepare_*` tools return a prompt (render with `rawPrompt: true`); new `projectId` on `mythic_bei_generate` / `mythic_smart_generate` (a new project always starts a new chat); fixed schemas, timeouts and validation; the Gemini API route uses `gemini-3.1-flash-image`; `batch_studio_generate` renamed `mythic_batch_generate`.
+
+---
+
 ## [1.7.4] — 2026-12-15 *(BEI Extension v1.6.10)*
 
 ### Fixed
