@@ -2,6 +2,11 @@ import http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
+
+// md5 of recently returned media -> job that returned it. A repeat means an old result was picked up.
+const recentResultHashes = new Map<string, { jobId: string; at: number }>();
+const RESULT_HASH_TTL_MS = 12 * 60 * 60 * 1000;
 
 // Finds the MythicFrame folder: MYTHICFRAME_ROOT, else walk up from the working dir and from this file.
 function detectMythicFrameRoot(): string {
@@ -246,6 +251,7 @@ export function classifyFailureReason(message: string, isCancelled = false): str
   if (/blocked by local BEI_BLOCKED_EMAILS|not in allowedSlots|reroute disabled/i.test(m)) return 'blocked';
   if (/text instead of an image|finished without an image/i.test(m)) return 'text_only';
   if (/stale/i.test(m)) return 'stale_result';
+  if (/Not a new chat/i.test(m)) return 'not_new_chat';
   if (/Reference image not attached/i.test(m)) return 'reference_missing';
   if (/composer/i.test(m)) return 'composer_missing';
   if (/Prompt not found in the chat/i.test(m)) return 'prompt_lost';
@@ -1235,6 +1241,19 @@ export class BEIBridgeServer {
             return;
           }
 
+          if (isDataUri) {
+            const now = Date.now();
+            for (const [h, v] of recentResultHashes) if (now - v.at > RESULT_HASH_TTL_MS) recentResultHashes.delete(h);
+            const md5 = crypto.createHash('md5').update(image.split(',')[1] || image).digest('hex');
+            const prev = recentResultHashes.get(md5);
+            if (prev && prev.jobId !== jobId) {
+              console.warn(`[MythicFrame BEI Bridge] Job ${jobId} returned the same bytes as job ${prev.jobId} (md5 ${md5}). Rejecting stale result.`);
+              job.reject(new Error(`Stale result: identical file to job ${prev.jobId} (md5 ${md5.slice(0, 12)}). The new prompt was not answered.`));
+              return;
+            }
+            recentResultHashes.set(md5, { jobId, at: now });
+          }
+
           console.log(`[MythicFrame BEI Bridge] Job ${jobId} completed successfully! (format: ${isDataUri ? 'base64' : 'url'}, method: ${payloadRecord?.retrievalMethod || 'unknown'})`);
           this.broadcastProgress({
             jobId,
@@ -1254,6 +1273,7 @@ export class BEIBridgeServer {
               email: data.email || data.metadata?.email,
               tier: data.tier || data.metadata?.tier,
               chatName: data.chatName || data.metadata?.chatName,
+              chatId: (String(data.metadata?.chatUrl || data.chatUrl || data.metadata?.tabUrl || data.tabUrl || '').match(/\/app\/([a-zA-Z0-9_-]{8,})/) || [])[1] || null,
               srcUrl: data.metadata?.srcUrl,
               candidates: data.metadata?.candidates,
               retrievalMethod: payloadRecord?.retrievalMethod,

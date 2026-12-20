@@ -3836,7 +3836,8 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   // Session URL Tracking: If tab URL transitions to /app/<chat_id>, store for recovery
   for (const [jobId, job] of activeJobs.entries()) {
     if (job.tabId === tabId && tab.url && tab.url.includes("gemini.google.com/u/")) {
-      if (tab.url.includes("/app/")) {
+      // Only after the prompt is sent: before that the tab may still show an older chat.
+      if (tab.url.includes("/app/") && job.submitted) {
         job.chatUrl = tab.url;
         persistSessionJobs();
       }

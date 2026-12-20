@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.8.3] — 2026-12-20
+
+### Fixed
+- Old GIF returned for new jobs: recovery after a tab reload matched the job's message by the first 160 characters of the prompt only, so prompts that share an opening (same character, different action) matched an older turn. Turns now must match both the start and the end of the prompt.
+- Recovery only takes a result from the chat the prompt was sent in; the job's chat link is saved only after sending.
+- `new_chat` now checks the chat is empty before sending: it loads a clean chat once, then fails with reason `not_new_chat`.
+- Bridge refuses a result whose bytes (md5) match one returned by another job in the last 12 hours (reason `stale_result`). Results now include `metadata.chatId`.
+- `chatName` no longer reads the first sidebar title; it uses the selected chat or the page title.
+
 ## [1.8.2] — 2026-12-20
 
 ### Fixed

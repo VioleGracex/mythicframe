@@ -120,7 +120,7 @@
     try {
       // 1. Check selected conversation item in sidebar
       const activeItem = document.querySelector(
-        '.conversation-container.selected, [data-test-id="conversation-title"], .recent-item.selected, .recent-item[aria-selected="true"], [role="navigation"] [aria-selected="true"], mat-list-item.selected'
+        '.conversation-container.selected, .recent-item.selected, .recent-item[aria-selected="true"], [role="navigation"] [aria-selected="true"], mat-list-item.selected'
       );
       if (activeItem) {
         const text = (activeItem.getAttribute('aria-label') || activeItem.textContent || '').trim();
@@ -1776,6 +1776,17 @@
     return String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
   }
 
+  // Many prompts share a long opening (same character, same style) and differ only near the end
+  // (Run / Walk / Ultimate). Matching only the first 160 chars picked an older turn. Check head AND tail.
+  function turnTextMatchesPrompt(text, prompt) {
+    const t = normalizeTurnText(text);
+    const p = normalizeTurnText(prompt).replace(/^create image:\s*/, '');
+    if (!p) return false;
+    const head = p.slice(0, 160);
+    const tail = p.length > 160 ? p.slice(-120) : '';
+    return t.includes(head) && (!tail || t.includes(tail));
+  }
+
   /**
    * Finds the model response that answers THIS job's prompt (the turn after the last user
    * query containing the prompt). Returns { query, response } — response may be null while
@@ -1794,7 +1805,7 @@
     }
     let query = null;
     for (let i = queries.length - 1; i >= 0; i--) {
-      if (snippet && normalizeTurnText(queries[i].textContent).includes(snippet)) { query = queries[i]; break; }
+      if (snippet && turnTextMatchesPrompt(queries[i].textContent, prompt)) { query = queries[i]; break; }
     }
     if (!query) return null;
     const response = responses.find(r => query.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING) || null;
@@ -1833,9 +1844,15 @@
       try { chrome.runtime.sendMessage({ type: 'GENERATION_FAILED', data: { jobId, error } }); } catch (e) {}
     };
 
+    const sentConv = (String(chatUrl || '').match(/\/app\/([a-zA-Z0-9_-]{8,})/) || [])[1] || null;
+
     while (true) {
       await new Promise(r => setTimeout(r, 1500));
       if (recoveringJobId !== jobId) return; // cancelled or replaced
+      const hereConv = (window.location.pathname.match(/\/app\/([a-zA-Z0-9_-]{8,})/) || [])[1] || null;
+      if (sentConv && hereConv && hereConv !== sentConv) {
+        return fail(`Stale result guard: tab is in chat ${hereConv}, but the prompt was sent in chat ${sentConv}. Not taking a result from another chat.`);
+      }
       if (Date.now() - startedAt > TIMEOUT_MS) return fail('Recovery timed out waiting for the generated image after tab reload.');
 
       const turn = findTurnForPrompt(prompt);
@@ -2034,6 +2051,28 @@
       }
     }
 
+    // A "new" chat must really be empty: earlier turns here mean old GIFs/images could be returned.
+    if (chatSessionMode === 'new_chat' && retryCount === 0) {
+      const oldTurns = document.querySelectorAll('user-query, model-response').length;
+      if (oldTurns > 0) {
+        const key = `mf_newchat_nav_${jobId}`;
+        const u = window.location.pathname.match(/^\/u\/\d+/);
+        if (!sessionStorage.getItem(key)) {
+          sessionStorage.setItem(key, '1');
+          console.warn(`[MythicFrame BEI] new_chat requested but the page has ${oldTurns} earlier turns; loading a clean chat page.`);
+          reportProgress(jobId, 'connecting', 'Chat is not empty; loading a clean new chat...');
+          if (keepAlivePort) keepAlivePort.disconnect();
+          activeRunningJobId = null;
+          window.location.assign(`${u ? u[0] : ''}/app`);
+          return;
+        }
+        activeRunningJobId = null;
+        if (keepAlivePort) keepAlivePort.disconnect();
+        try { chrome.runtime.sendMessage({ type: 'GENERATION_FAILED', data: { jobId, error: `Not a new chat: the page still has ${oldTurns} earlier turns after loading a clean chat. Not sending.`, reason: 'not_new_chat' } }); } catch (e) {}
+        return;
+      }
+    }
+
     // The account is out of image quota: Gemini shows a banner above the input box. Don't send.
     const limitBanner = findComposerLimitBanner();
     if (limitBanner) {
@@ -2208,7 +2247,12 @@
       ownQuery = null;
       const fresh = topQueries().filter(q => !baselineQueries.has(q));
       for (let i = fresh.length - 1; i >= 0; i--) {
-        if (ownSnippet && normalizeTurnText(fresh[i].textContent).includes(ownSnippet)) { ownQuery = fresh[i]; break; }
+        if (turnTextMatchesPrompt(fresh[i].textContent, prompt)) { ownQuery = fresh[i]; break; }
+      }
+      if (!ownQuery) {
+        for (let i = fresh.length - 1; i >= 0; i--) {
+          if (ownSnippet && normalizeTurnText(fresh[i].textContent).includes(ownSnippet)) { ownQuery = fresh[i]; break; }
+        }
       }
       return ownQuery;
     };
