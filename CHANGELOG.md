@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.9.5] — 2026-12-20
+
+### Fixed (reference images silently dropped)
+- `mythic_bei_generate` / `mythic_smart_generate` read only `images`; a call with `referenceImages` went out with no reference and no warning. Common wrong names (`referenceImages`, `references`, `refs`, `imagePaths`, `attachments`, ...) are now moved to `images` with a WARNING line in the result, and any other unknown argument is rejected before sending.
+- A prompt that mentions an attached/reference image while `images` is empty is rejected before sending (`noReferences: true` to override).
+- `mythic_smart_generate` no longer drops references on the API route: it refuses instead.
+- Every MCP tool is now strict (`additionalProperties: false` and checked on each call): unknown argument names, wrong types (`"0"` for a number), values outside an enum and missing required arguments fail with a list of the valid arguments and their types; nothing is sent. `styleSnippet` is still accepted as an old name for `style`.
+- `PROMPT_DISPATCHED` in the audit log now shows the image count and flags 0-image jobs whose prompt mentions a reference.
+
+### Added
+- MythicFrame manual for AI clients: sent as the MCP server instructions, returned by the new `mythic_help` tool, and in `docs/AI_MANUAL.md`. Exact argument names and types, required vs optional, response and error formats.
+- Reference-image rules added to every mf-* and ask-bei skill (project, Claude and Gemini/Antigravity copies), AGENTS.md and GEMINI.md.
+
 ## [1.8.9] — 2026-12-20
 
 ### Fixed (chat switches to an old chat mid-prompt)

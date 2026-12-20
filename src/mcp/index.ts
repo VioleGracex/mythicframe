@@ -20,6 +20,7 @@ import {
 } from "../services/promptTemplates.js";
 import { GameContext, BackgroundConfig, MapGridConfig, PoseData } from "../types.js";
 import { ART_STYLES } from "../constants/artStyles.js";
+import { MCP_MANUAL } from "./manual.js";
 
 // Where MythicFrame is installed (outputs/, package.json). Not the caller's project.
 const mythicRoot = (): string => process.env.MYTHICFRAME_ROOT ||
@@ -40,6 +41,7 @@ const server = new Server(
     capabilities: {
       tools: {},
     },
+    instructions: MCP_MANUAL,
   }
 );
 
@@ -78,7 +80,7 @@ function validateAspectRatio(ratio?: string): string {
 /** Output of every prepare_* tool: the prompt plus how to render it. Nothing is generated. */
 const formatPreparedImagePrompt = (promptStr: string, aspectRatio: string, note = '') =>
   `IMAGE PROMPT READY (nothing generated yet).\n\n` +
-  `To render it, call mythic_bei_generate (or mythic_smart_generate) with rawPrompt: true and aspectRatio: '${aspectRatio}'.${note ? `\n${note}` : ''}\n\n` +
+  `To render it, call mythic_bei_generate (or mythic_smart_generate) with rawPrompt: true and aspectRatio: '${aspectRatio}'. Pass every reference image as a file path in 'images' (exact name).${note ? `\n${note}` : ''}\n\n` +
   `---START PROMPT---\n${promptStr}\n---END PROMPT---`;
 
 // Helper to format output instructions for image generation
@@ -212,14 +214,20 @@ const ASPECT_DESC = "One of '1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:
 const BG_MODES = ["transparent", "transparent_neo", "solid", "scene", "pattern", "none", "prompt_only", "auto"];
 const FRAMINGS = ["extreme_close_up", "big_close_up", "close_up", "medium_close_up", "bust_shot", "medium_shot", "medium_long_shot", "three_quarter_shot", "american_shot", "full_shot", "long_shot", "extreme_long_shot", "very_wide_shot"];
 
-server.setRequestHandler(ListToolsRequestSchema, async () => {
+function getToolList(): { tools: any[] } {
   return {
     tools: [
+      {
+        name: "mythic_help",
+        description: "Returns the MythicFrame manual: exact argument names and types, how to pass reference images (always in `images`), chat modes, response and error formats. Read it once before the first generation.",
+        inputSchema: { type: "object", properties: {}, additionalProperties: false }
+      },
       {
         name: "prepare_illustration_prompt",
         description: `${PREP} Character, creature or scene illustration, with pose, look target, expression, viewpoint, framing, chibi and biological-eraser options.`,
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             prompt: { type: "string", description: "Base character, creature, or scene prompt" },
             aspectRatio: { type: "string", description: ASPECT_DESC },
@@ -244,6 +252,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: `${PREP} Restyles a game UI/HUD screenshot (pass the screenshot as images to mythic_bei_generate).`,
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             prompt: { type: "string", description: "What the new UI should look like" },
             style: { type: "string", description: "Art style snippet or style ID" },
@@ -262,6 +271,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: `${PREP} Clothes Designer: an outfit worn by a character, or a hollow 'ghost' garment asset.`,
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             prompt: { type: "string", description: "Garments, fabrics and colors" },
             style: { type: "string", description: "Art style snippet or style ID" },
@@ -280,6 +290,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: `${PREP} Tile/grid-aligned game map (top-down or isometric), environment only.`,
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             prompt: { type: "string", description: "Map content, e.g. 'swamp village with docks'" },
             style: { type: "string", description: "Art style snippet or style ID" },
@@ -297,6 +308,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: `${PREP} Character in a specific pose. Pass joints for a skeletal guide, or describe the pose in the prompt.`,
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             prompt: { type: "string", description: "Character and pose description" },
             style: { type: "string", description: "Art style snippet or style ID" },
@@ -316,6 +328,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Returns a text prompt (for you to answer with your own reasoning) that produces a list of sprite-sheet poses for a character. No image is generated.",
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             prompt: { type: "string", description: "Character description" },
             frameCount: { type: "number", description: "Number of frames (1-32)" }
@@ -328,6 +341,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: `${PREP} Card frame or UI border.`,
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             prompt: { type: "string", description: "Frame description" },
             style: { type: "string", description: "Art style snippet or style ID" },
@@ -342,6 +356,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: `${PREP} Background or pattern asset (no characters unless asked).`,
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             prompt: { type: "string", description: "Background description" },
             style: { type: "string", description: "Art style snippet or style ID" },
@@ -356,6 +371,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: `${PREP} Removes the body from a character image and keeps only the outfit. Pass the character image in images when you call mythic_bei_generate.`,
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             backgroundMode: { type: "string", enum: BG_MODES, description: "Default 'transparent'" },
             backgroundColor: { type: "string", description: "Hex color when backgroundMode is 'solid'" }
@@ -368,6 +384,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Returns a text prompt (for you to answer with your own reasoning) that suggests TCG card names and effects for a piece of art. No image is generated.",
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             artPrompt: { type: "string", description: "Description of the card art" },
             currentName: { type: "string", description: "Current card name, if any" }
@@ -380,6 +397,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Generates a batch of images (every subject x every variation) through the free pollinations.ai web API, saved under outputs/batch. Max 20 images per call. Lower quality than BEI; use mythic_bei_generate for final art.",
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             subjects: { type: "array", items: { type: "string" }, description: "Character prompts" },
             variations: { type: "array", items: { type: "string" }, description: "Per-subject variations: any framing id (e.g. 'full_shot', 'medium_shot', 'bust_shot') or 'chibi'" },
@@ -395,17 +413,17 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       {
         name: "mythic_status",
         description: "Checks the MythicFrame web server and BEI browser bridge, and lists open Gemini/ChatGPT tabs, logged-in accounts and available image engines.",
-        inputSchema: { type: "object", properties: {}, required: [] }
+        inputSchema: { type: "object", additionalProperties: false, properties: {}, required: [] }
       },
       {
         name: "mythic_launch_server",
         description: "Starts the MythicFrame server (web UI + BEI bridge) if it is offline and waits up to 30s for it to answer.",
-        inputSchema: { type: "object", properties: {}, required: [] }
+        inputSchema: { type: "object", additionalProperties: false, properties: {}, required: [] }
       },
       {
         name: "mythic_restart_server",
         description: "Restarts or stops the MythicFrame server (web UI + BEI bridge), e.g. after code updates or when it misbehaves. Refused while generation jobs are running, unless allResultsBugged is true (every recent result was wrong, so running jobs are not worth keeping). Never use it just to retry one failed job.",
-        inputSchema: { type: "object", properties: {
+        inputSchema: { type: "object", additionalProperties: false, properties: {
           action: { type: "string", enum: ["restart", "stop"], description: "Default 'restart'" },
           allResultsBugged: { type: "boolean", description: "true only if every recent result was bugged; allows restarting while jobs are running (they are cancelled)" },
           reason: { type: "string", description: "Short reason, logged" }
@@ -416,6 +434,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Opens or focuses a Google Gemini or ChatGPT tab in Chrome via BEI so the user can log in.",
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             target: { type: "string", enum: ["gemini", "chatgpt"], description: "Default 'gemini'" },
             accountSlot: { type: "number", description: "Account slot (default 0)" }
@@ -426,13 +445,14 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       {
         name: "mythic_scan_accounts",
         description: "Detects all Google accounts logged in to Chrome (slots /u/0/ to /u/3/) in the background via BEI.",
-        inputSchema: { type: "object", properties: {}, required: [] }
+        inputSchema: { type: "object", additionalProperties: false, properties: {}, required: [] }
       },
       {
         name: "mythic_set_active_tab",
         description: "Makes the Gemini/ChatGPT tab the active tab in its window (prevents background throttling). Use mythic_switch_and_verify_tab to also check generation state and harvest an image.",
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             target: { type: "string", enum: ["gemini", "chatgpt"], description: "Default 'gemini'" },
             accountSlot: { type: "number", description: "Account slot (default 0)" }
@@ -445,6 +465,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Activates the Gemini/ChatGPT tab, reports whether it is still generating, and saves any finished image found on the page.",
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             target: { type: "string", enum: ["gemini", "chatgpt"], description: "Default 'gemini'" },
             accountSlot: { type: "number", description: "Account slot (default 0)" },
@@ -459,11 +480,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Lists images from the Gemini web Library (/library), optionally filtered by keyword, and can download the newest match to outputs/bei/.",
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             accountSlot: { type: "number", description: "Google account slot (default 0)" },
             limit: { type: "number", description: "Assets to return (default 5, max 50)" },
             searchQuery: { type: "string", description: "Keywords to filter by prompt/alt text" },
-            downloadLatest: { type: "boolean", description: "Download the first match and return a local file link" }
+            downloadLatest: { type: "boolean", description: "Download the first match and return a local file link" },
+            target: { type: "string", enum: ["gemini"], description: "Only 'gemini' has a Library. Default 'gemini'." }
           },
           required: []
         }
@@ -473,6 +496,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Generates or edits an image through the BEI browser extension using the user's logged-in Gemini or ChatGPT session (no API key). Plain prompts are wrapped with MythicFrame's project context and style; pass rawPrompt: true to send a prompt from a prepare_* tool unchanged.",
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             prompt: { type: "string", description: "Image prompt" },
             rawPrompt: { type: "boolean", description: "Send the prompt exactly as given (use for prepare_* output). Default false." },
@@ -480,7 +504,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             target: { type: "string", enum: ["gemini", "chatgpt"], description: "Default 'gemini'" },
             accountSlot: { type: "number", description: "Pin a Google account slot (default: Pro-first automatic choice)" },
             preferredEmail: { type: "string", description: "Route to this account email" },
-            images: { type: "array", items: { type: "string" }, description: "Reference image file paths or data URIs" },
+            images: { type: "array", items: { type: "string" }, description: "REFERENCE IMAGES GO HERE AND ONLY HERE. Array of absolute file paths (or data:image URIs), one per image; images[0] is the main subject. Never use another argument name or only mention the image in the prompt. Check 'References sent: N' in the result." },
+            noReferences: { type: "boolean", description: "true only if the prompt mentions an image but none is meant to be sent. Default false." },
             style: { type: "string", description: "Art style snippet or style ID (ignored with rawPrompt)" },
             quality: { type: "string", enum: ["standard", "high", "ultra_original"], description: "'ultra_original' full-res master (default), 'high' 2K, 'standard' preview" },
             transparentBackground: { type: "boolean", description: "Isolate the subject on flat white for background removal" },
@@ -501,6 +526,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Generates an image with the best available engine: BEI browser session first, then the Gemini API key. engine: 'prompt-only' returns the assembled prompt without generating.",
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             prompt: { type: "string", description: "Image prompt" },
             rawPrompt: { type: "boolean", description: "Send the prompt exactly as given (use for prepare_* output)" },
@@ -511,7 +537,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             transparentBackground: { type: "boolean", description: "Isolate the subject on flat white for background removal" },
             cleanBackground: { type: "boolean", description: "Alias for transparentBackground" },
             quality: { type: "string", enum: ["standard", "high", "ultra_original"], description: "BEI quality" },
-            images: { type: "array", items: { type: "string" }, description: "Reference image file paths or data URIs (BEI only)" },
+            images: { type: "array", items: { type: "string" }, description: "REFERENCE IMAGES GO HERE AND ONLY HERE. Array of absolute file paths (or data:image URIs), one per image; images[0] is the main subject. Never use another argument name or only mention the image in the prompt. Check 'References sent: N' in the result." },
+            noReferences: { type: "boolean", description: "true only if the prompt mentions an image but none is meant to be sent. Default false." },
             target: { type: "string", enum: ["gemini", "chatgpt"] },
             accountSlot: { type: "number" },
             preferredEmail: { type: "string", description: "Route to this account email" },
@@ -527,13 +554,14 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       {
         name: "mythic_get_settings",
         description: "Shows the BEI bridge connection, extension version, active jobs, connected accounts and open AI tabs.",
-        inputSchema: { type: "object", properties: {}, required: [] },
+        inputSchema: { type: "object", additionalProperties: false, properties: {}, required: [] },
       },
       {
         name: "mythic_list_art_styles",
         description: "Lists built-in and project custom art styles (ID, category, description, prompt snippet), optionally filtered.",
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             category: { type: "string", description: "Filter: 'Game Art', 'Anime/Manga', 'Digital Painting', 'Traditional', 'Abstract/UI', 'Retro', 'Other', 'Custom'" },
             query: { type: "string", description: "Keywords, e.g. 'feudal', 'pixel', 'dark'" }
@@ -546,6 +574,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Sets the project's active art style in mythic_project.json (the caller's project) so later generations use it.",
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             styleId: { type: "string", description: "Style ID or name (see mythic_list_art_styles)" },
             customPromptSnippet: { type: "string", description: "Optional snippet that overrides the style's own" }
@@ -558,6 +587,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Saves a new custom art style to the project's mythic_project.json.",
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             id: { type: "string", description: "Unique ID, e.g. 'cyber_samurai'" },
             name: { type: "string", description: "Display name" },
@@ -573,6 +603,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Breaks a character image into its props, garments, equipment and accessories via BEI (no API key). Returns structured JSON plus a generation-ready prompt per item.",
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             image: { type: "string", description: "Character image file path or data URI" },
             granularity: { type: "string", enum: ["minimal", "standard", "detailed"], description: "'minimal' 5-7 items, 'standard' 8-10 (default), 'detailed' 12-16" },
@@ -590,9 +621,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Sends a text or image question to the user's Gemini or ChatGPT browser session via BEI (no API key) and returns the text answer.",
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             prompt: { type: "string", description: "The question or instruction" },
-            images: { type: "array", items: { type: "string" }, description: "Image file paths or data URIs to analyze" },
+            images: { type: "array", items: { type: "string" }, description: "Images to look at: array of absolute file paths or data:image URIs. The argument name is exactly 'images'." },
             target: { type: "string", enum: ["gemini", "chatgpt"], description: "Default 'gemini'" },
             accountSlot: { type: "number", description: "Account slot (default 0)" },
             timeoutSeconds: { type: "number", description: "Default 120" }
@@ -605,6 +637,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         description: "Runs a Gemini web image-editor action via BEI (object isolation, brush edit, layer split, transparent cutout, HEX recolor). Slower (~35-90s) than mythic_bei_generate; use only for localized edits.",
         inputSchema: {
           type: "object",
+          additionalProperties: false,
           properties: {
             action: { type: "string", enum: ["isolate_object", "brush_edit", "split_layers", "transparent_cutout", "recolor_hex"], description: "Editor action" },
             image: { type: "string", description: "Image file path or data URI (default: latest image in the active chat)" },
@@ -625,7 +658,115 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       }
     ],
   };
-});
+}
+server.setRequestHandler(ListToolsRequestSchema, async () => getToolList());
+
+/** Wrong names AI clients use for `images`. Mapped with a warning instead of being silently dropped. */
+const IMAGE_ARG_ALIASES = [
+  'referenceImages', 'reference_images', 'referenceImage', 'reference_image', 'references', 'reference',
+  'refImages', 'ref_images', 'refs', 'imagePaths', 'image_paths', 'imageFiles', 'image_files', 'imageUrls',
+  'attachments', 'attachedImages', 'inputImages', 'input_images', 'sourceImages', 'files', 'paths'
+];
+/** Old argument names still accepted: value moved to the new name, with a warning. */
+const LEGACY_ARG_ALIASES: Record<string, string> = { styleSnippet: 'style' };
+
+/** Checks one value against its JSON schema; returns a problem or ''. */
+function schemaProblem(key: string, value: any, spec: any): string {
+  if (!spec || value === undefined || value === null) return '';
+  const t = spec.type;
+  const kind = Array.isArray(value) ? 'array' : typeof value;
+  if (t === 'number' && (kind !== 'number' || !Number.isFinite(value))) return `'${key}' must be a number, got ${kind} ${JSON.stringify(value)}`;
+  if (t === 'string' && kind !== 'string') return `'${key}' must be a string, got ${kind}`;
+  if (t === 'boolean' && kind !== 'boolean') return `'${key}' must be true or false, got ${kind} ${JSON.stringify(value)}`;
+  if (t === 'array') {
+    if (kind !== 'array') return `'${key}' must be an array, got ${kind}`;
+    const it = spec.items?.type;
+    if (it === 'string' && value.some((v: any) => typeof v !== 'string')) return `every entry of '${key}' must be a string`;
+  }
+  if (t === 'object' && (kind !== 'object')) return `'${key}' must be an object, got ${kind}`;
+  if (Array.isArray(spec.enum) && !spec.enum.includes(value)) return `'${key}' must be one of ${spec.enum.map((e: any) => JSON.stringify(e)).join(', ')}, got ${JSON.stringify(value)}`;
+  return '';
+}
+
+/**
+ * Maps wrong reference-image argument names onto `images`, and rejects unknown arguments for the
+ * generation tools. Before this, `referenceImages` was ignored and jobs went out with no reference.
+ */
+function normalizeToolArgs(name: string, args: any): string[] {
+  const warnings: string[] = [];
+  const tool = getToolList().tools.find((t: any) => t.name === name);
+  const props: Record<string, any> = tool?.inputSchema?.properties || {};
+  if ('images' in props) {
+    const collected: string[] = [];
+    const take = (v: any) => {
+      if (typeof v === 'string' && v.trim()) collected.push(v.trim());
+      else if (Array.isArray(v)) v.forEach(take);
+      else if (v && typeof v === 'object' && typeof (v.path || v.file || v.url) === 'string') collected.push(String(v.path || v.file || v.url));
+    };
+    take(args.images);
+    for (const alias of IMAGE_ARG_ALIASES) {
+      if (alias in args && !(alias in props)) {
+        take(args[alias]);
+        warnings.push(`WARNING: '${alias}' is not an argument; its value was moved to 'images'. Use 'images' next time.`);
+        delete args[alias];
+      }
+    }
+    if (!('image' in props) && 'image' in args) {
+      take(args.image);
+      warnings.push(`WARNING: 'image' is not an argument of ${name}; its value was moved to 'images'. Use 'images' next time.`);
+      delete args.image;
+    }
+    if (collected.length || args.images !== undefined) args.images = Array.from(new Set(collected));
+  }
+  if (!tool) return warnings;
+  for (const [oldKey, newKey] of Object.entries(LEGACY_ARG_ALIASES)) {
+    if (oldKey in args && !(oldKey in props) && newKey in props) {
+      if (args[newKey] === undefined) args[newKey] = args[oldKey];
+      warnings.push(`WARNING: '${oldKey}' is an old name; use '${newKey}'.`);
+      delete args[oldKey];
+    }
+  }
+  // Every tool is strict: unknown names, wrong types, invalid choices and missing required arguments
+  // are errors, so a caller never guesses and nothing is silently ignored.
+  const problems: string[] = [];
+  const unknown = Object.keys(args).filter((k) => !(k in props));
+  if (unknown.length) problems.push(`unknown argument(s): ${unknown.join(', ')}`);
+  for (const req of (tool.inputSchema?.required || []) as string[]) {
+    const v = args[req];
+    if (v === undefined || v === null || (typeof v === 'string' && !v.trim())) problems.push(`'${req}' is required`);
+  }
+  for (const [k, v] of Object.entries(args)) {
+    const p = schemaProblem(k, v, props[k]);
+    if (p) problems.push(p);
+  }
+  if (problems.length) {
+    const valid = Object.entries(props).map(([k, spec]: [string, any]) =>
+      `${k}${(tool.inputSchema?.required || []).includes(k) ? ' (required)' : ''}: ${Array.isArray(spec?.enum) ? spec.enum.map((e: any) => JSON.stringify(e)).join('|') : spec?.type === 'array' ? `${spec.items?.type || 'any'}[]` : spec?.type || 'any'}`
+    ).join('; ');
+    throw new Error(`Invalid arguments for ${name}: ${problems.join('; ')}. Nothing was sent. Valid arguments: ${valid || 'none'}.${'images' in props ? " Reference images go in 'images' (array of file paths)." : ''} Call mythic_help for the manual.`);
+  }
+  return warnings;
+}
+
+function withWarnings(result: any, warnings: string[]) {
+  if (!warnings.length || !result?.content?.[0] || typeof result.content[0].text !== 'string') return result;
+  result.content[0].text = `${warnings.join('\n')}\n\n${result.content[0].text}`;
+  return result;
+}
+
+/** A prompt that talks about an attached/reference image while `images` is empty would waste a generation. */
+const REFERENCE_MENTION = /\b(attached|attachment|reference(?:d)? (?:image|picture|photo|sheet|art)|ref(?:erence)? image|uploaded (?:image|picture|photo)|provided (?:image|picture|photo)|this (?:image|picture|photo|character)|the (?:image|picture|photo) (?:above|below|provided|attached)|image\s*[#]?\d)\b|\.(?:png|jpe?g|webp|gif)\b/i;
+
+function assertReferencesPresent(args: any) {
+  if (args.noReferences === true) return;
+  const images = Array.isArray(args.images) ? args.images : [];
+  if (images.length) return;
+  const prompt = typeof args.prompt === 'string' ? args.prompt : '';
+  const m = prompt.match(REFERENCE_MENTION);
+  if (m) {
+    throw new Error(`The prompt mentions a reference ("${m[0]}") but 'images' is empty, so Gemini would get no image. Nothing was sent. Pass the file paths in 'images', or set noReferences: true if no image is meant.`);
+  }
+}
 
 const TOOL_ALIASES: Record<string, string> = {
   launch_web_ui: "mythic_launch_server",
@@ -723,6 +864,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   try {
     const args = (request.params.arguments || {}) as any;
     const name = TOOL_ALIASES[request.params.name] || request.params.name;
+    const argWarnings = normalizeToolArgs(name, args);
+
+    if (name === "mythic_help") {
+      return { content: [{ type: "text", text: MCP_MANUAL }] };
+    }
 
     // ---------------- prepare_* : prompt text only ----------------
     if (name.startsWith("prepare_")) {
@@ -980,8 +1126,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     else if (name === "mythic_bei_generate") {
       if (typeof args.prompt !== 'string' || !args.prompt.trim()) throw new Error("'prompt' is required.");
+      assertReferencesPresent(args);
       const { prompt, wantTransparent, genMode } = buildGenerationPrompt(args);
-      return await runBEIGeneration(args, prompt, wantTransparent, genMode);
+      return withWarnings(await runBEIGeneration(args, prompt, wantTransparent, genMode), argWarnings);
     }
     else if (name === "mythic_smart_generate") {
       if (typeof args.prompt !== 'string' || !args.prompt.trim()) throw new Error("'prompt' is required.");
@@ -992,8 +1139,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       if (engineChoice === 'prompt-only') {
         return { content: [{ type: "text", text: formatPreparedImagePrompt(prompt, validateAspectRatio(args.aspectRatio)) }] };
       }
+      assertReferencesPresent(args);
+      const hasRefs = Array.isArray(args.images) && args.images.length > 0;
+      if (engineChoice === 'gemini-api' && hasRefs) {
+        throw new Error("engine 'gemini-api' cannot send reference images, so they would be dropped. Nothing was sent. Use engine 'bei' or 'auto' with a Gemini tab open.");
+      }
       if (engineChoice === 'bei') {
-        return await runBEIGeneration(args, prompt, wantTransparent, genMode);
+        return withWarnings(await runBEIGeneration(args, prompt, wantTransparent, genMode), argWarnings);
       }
       if (engineChoice === 'gemini-api') {
         return { content: [{ type: "text", text: await executeImageGeneration(prompt, validateAspectRatio(args.aspectRatio), 'mythic_smart', args.geminiApiKey) }] };
@@ -1002,7 +1154,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       // auto: BEI when a session is connected, else the API key
       const status = await checkMythicStatus();
       if (status.beiConnected && status.tabs.some(t => t.target === 'gemini' || t.target === 'chatgpt')) {
-        return await runBEIGeneration(args, prompt, wantTransparent, genMode);
+        return withWarnings(await runBEIGeneration(args, prompt, wantTransparent, genMode), argWarnings);
+      }
+      if (hasRefs) {
+        throw new Error("No BEI browser session is connected, and the API route cannot send reference images. Nothing was sent. Run mythic_status / mythic_launch_server and open a Gemini tab, then call again.");
       }
       if (args.geminiApiKey || status.hasGeminiApiKey) {
         return { content: [{ type: "text", text: await executeImageGeneration(prompt, validateAspectRatio(args.aspectRatio), 'mythic_smart', args.geminiApiKey) }] };

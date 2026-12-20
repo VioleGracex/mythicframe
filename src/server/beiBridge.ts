@@ -1581,7 +1581,7 @@ Tell the user which issue keeps happening and propose a code fix in MythicFrame 
           accountSlot: hasExplicitSlot ? accountSlot : undefined,
           jobId,
           isBatch: payload.dispatchMode === 'multi',
-          details: `Dispatched image generation job (target: ${target}, source: ${source}, prompt len: ${prompt.length}, timeout: ${effectiveTimeout}s, batch: ${payload.dispatchMode === 'multi'})`
+          details: `Dispatched image generation job (target: ${target}, source: ${source}, images: ${images.length}, prompt len: ${prompt.length}, timeout: ${effectiveTimeout}s, batch: ${payload.dispatchMode === 'multi'})${images.length === 0 && /\b(attached|reference|ref image|uploaded)\b/i.test(prompt) ? ' WARNING: prompt mentions a reference but 0 images were sent' : ''}`
         });
 
         // Initial timer only covers routing/queueing until the extension reports 'queued' or 'tab_routed'.

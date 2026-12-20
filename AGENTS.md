@@ -51,5 +51,7 @@ This document defines mandatory operational guardrails for AI coding assistants 
 * **Never Launch MythicFrame Inside the AI's Built-in Terminal**:
   - Do NOT run `server.ts` as an AI background daemon (`IsDaemon: true`) because closing the AI client kills the server. Tell the user to launch or restart it externally via `run.bat`, the BEI popup launcher, or `mythic_launch_server` / `/api/bei/server/restart`.
 
-
-
+## 7. Reference Images in MCP Calls
+* Pass every reference image in `images` (array of absolute file paths, `images[0]` = main subject). Never another argument name, never only in the prompt text.
+* The MCP server rejects unknown arguments and prompts that mention a reference while `images` is empty; nothing is sent.
+* After each job, check `References sent: N` matches what you meant. Full manual: `mythic_help` tool or `docs/AI_MANUAL.md`.

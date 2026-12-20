@@ -46,3 +46,11 @@ If the user didn't specify an engine, or if neither is immediately configured, u
 2. Provide a clickable markdown link: `[filename](file:///...)`.
 3. Report engine used, download quality, and generation time.
 
+<!-- mf-references:start -->
+## Reference images (never skip)
+- Pass every reference image in `images`: an array of absolute file paths, one per image (`images[0]` is the main subject). That exact name only: `referenceImages`, `references`, `refs` and the like are wrong.
+- Never only mention a reference in the prompt. A prompt that talks about an attached or reference image while `images` is empty is rejected before sending; pass `noReferences: true` only if no image is meant.
+- In the prompt, refer to images by position: "Image 1 is the character, image 2 is the pose".
+- After the job, check `References sent: N` in the result. If N is lower than the images you meant, generate again with the right `images`.
+- Full argument list, types, response and error formats: call `mythic_help` (or read `docs/AI_MANUAL.md`).
+<!-- mf-references:end -->
