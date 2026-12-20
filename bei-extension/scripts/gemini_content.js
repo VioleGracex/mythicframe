@@ -11,6 +11,21 @@
   }
   window.__MYTHIC_BEI_GEMINI_INITIALIZED__ = true;
 
+  // After the extension is reloaded or updated, the old copy of this script keeps running in the tab
+  // next to the new one, and both act on the same page (one clicked old sidebar chats). An orphaned copy
+  // loses chrome.runtime.id: stop it from touching the page.
+  let contextDead = false;
+  const contextAlive = () => {
+    if (contextDead) return false;
+    try { if (chrome.runtime && chrome.runtime.id) return true; } catch (e) {}
+    contextDead = true;
+    try { if (window.__MYTHIC_BEI_ACTIVE_INTERVAL__) clearInterval(window.__MYTHIC_BEI_ACTIVE_INTERVAL__); } catch (e) {}
+    console.warn('[MythicFrame BEI] Extension was reloaded; this old script copy stops acting on the page.');
+    return false;
+  };
+  const contextWatch = setInterval(() => { if (!contextAlive()) clearInterval(contextWatch); }, 2000);
+  const navigateCleanChat = (prefix) => { if (contextAlive()) window.location.assign(`${prefix || ''}/app`); };
+
   const protocol = globalThis.__MYTHIC_BEI__ || {
     extractGeminiAccountSlot: () => 0,
     isGeneratedImage: (img) => img && (img.src || '').includes('googleusercontent.com'),
@@ -709,7 +724,7 @@
       const arBtn = candidates.find(b => {
         if (b.closest('[role="menu"], .cdk-overlay-pane')) return false;
         const text = (b.textContent || '').trim().toLowerCase();
-        const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+        const aria = [b.getAttribute('aria-label'), b.getAttribute('mattooltip'), b.getAttribute('data-tooltip'), b.getAttribute('title')].filter(Boolean).join(' ').toLowerCase();
         return text.includes('aspect ratio') || aria.includes('aspect ratio') ||
                text === '1:1' || text === '16:9' || text === '9:16' || text === '4:3' || text === '3:4';
       });
@@ -776,6 +791,7 @@
         const aria = (b.getAttribute('aria-label') || '').toLowerCase();
         return aria.includes('model') || aria.includes('thinking') || aria.includes('depth') ||
                text.includes('gemini 3') || text.includes('gemini 2') ||
+               text === 'helium' || text === 'neon' || text === 'carbon' ||
                text === 'auto' || text === 'low' || text === 'medium' || text === 'high' ||
                text.includes('quick and efficient') || text.includes('balanced depth') || text.includes('extra thorough');
       });
@@ -839,6 +855,105 @@
     return Boolean(el.closest(
       'nav, [role="navigation"], mat-sidenav, bard-sidenav, side-navigation, .sidenav, .sidebar, .conversations-container, .chat-history, .conversation-list, [data-test-id*="sidenav" i], [data-test-id*="sidebar" i], [data-test-id*="conversation" i], [aria-label*="Main menu" i], [aria-label*="Chat history" i]'
     ));
+  }
+
+  // ---- Composer controls (Gemini's image composer: Aspect ratio / Format / Resolution menus, model picker) ----
+  const pageJobExtras = new Map(); // jobId -> { resolution, format }
+
+  function controlLabel(el) {
+    return [el.getAttribute('aria-label'), el.getAttribute('mattooltip'), el.getAttribute('data-tooltip'), el.getAttribute('title'), el.textContent]
+      .filter(Boolean).join(' | ').replace(/\s+/g, ' ').trim();
+  }
+
+  function findComposerControl(re) {
+    const composer = getComposerElement();
+    const box = composer ? (composer.closest('.bottom-container, .input-area, .chat-input-container, form, main') || document.body) : document.body;
+    return Array.from(box.querySelectorAll("button, [role='button']"))
+      .filter(b => !b.closest('[role="menu"], .cdk-overlay-pane') && !isInsideNavigationOrSidebar(b))
+      .find(b => re.test(controlLabel(b))) || null;
+  }
+
+  async function selectComposerMenuOption(re, target) {
+    const btn = findComposerControl(re);
+    if (!btn || !target) return false;
+    const want = String(target).trim().toLowerCase();
+    if (controlLabel(btn).toLowerCase().includes(want)) return true;
+    btn.click();
+    await new Promise(r => setTimeout(r, 300));
+    const opts = Array.from(document.querySelectorAll(".cdk-overlay-pane [role='menuitem'], .cdk-overlay-pane [role='option'], .cdk-overlay-pane [role='menuitemradio'], .cdk-overlay-pane button, [role='menu'] [role='menuitem']"));
+    const opt = opts.find(o => (o.textContent || '').trim().toLowerCase().includes(want));
+    if (opt) { opt.click(); await new Promise(r => setTimeout(r, 250)); }
+    const bd = document.querySelector('.cdk-overlay-backdrop');
+    if (bd) bd.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    return Boolean(opt);
+  }
+
+  /** Reads what a composer control currently shows. null = control or value not readable. */
+  function readComposerSetting(kind) {
+    if (kind === 'aspectRatio') {
+      const b = findComposerControl(/aspect ratio|\b(1:1|16:9|9:16|4:3|3:4|2:3|3:2|21:9)\b/i);
+      const m = b && controlLabel(b).match(/\b(\d{1,2}:\d{1,2})\b/);
+      return m ? m[1] : null;
+    }
+    if (kind === 'resolution') {
+      const b = findComposerControl(/resolution/i);
+      const m = b && controlLabel(b).match(/\b(\d{3,4}p|[1-8]k|\d{3,4}\s*[x×]\s*\d{3,4})\b/i);
+      return m ? m[1] : null;
+    }
+    if (kind === 'format') {
+      const b = findComposerControl(/\bformat\b/i);
+      if (!b) return null;
+      const v = controlLabel(b).split('|').map(x => x.trim()).find(x => x && !/^format$/i.test(x));
+      return v ? v.replace(/^format:?\s*/i, '') : null;
+    }
+    if (kind === 'model') {
+      const b = findComposerControl(/\b(auto|helium|neon|carbon|everyday help|deeper analysis|gemini \d)\b/i);
+      const m = b && controlLabel(b).match(/\b(auto|helium|neon|carbon|gemini [\d.]+\s*\w*)\b/i);
+      return m ? m[1] : null;
+    }
+    return null;
+  }
+
+  /**
+   * Pre-send checklist, run right before the send click. Hard checks block the send (no quota used):
+   * references attached, same chat as the upload, prompt text present, Create image tag on.
+   * Settings (aspect ratio, resolution, format, model) are re-applied once when the page shows a
+   * different value, and block only when the page still shows a different value.
+   */
+  async function runPreSendChecklist({ images, refChatPath, promptToSend, aspectRatio, modelQuality, resolution, format }) {
+    const items = [];
+    const add = (name, ok, expected, seen) => items.push({ name, ok, expected, seen });
+    const n = images ? images.length : 0;
+    if (n > 0) {
+      const found = countAttachedImages();
+      add('references', found >= n, n, found);
+      add('same_chat', !refChatPath || window.location.pathname === refChatPath, refChatPath, window.location.pathname);
+    }
+    const c = getComposerElement();
+    const text = normalizeTurnText(c ? (c.innerText || c.value || c.textContent || '') : '');
+    add('prompt_text', Boolean(text) && text.includes(normalizeTurnText(promptToSend).slice(0, 60)), 'prompt', text ? `${text.length} chars` : 'empty');
+    add('create_image_tag', isCreateImageTagActive(), 'on', isCreateImageTagActive() ? 'on' : 'off');
+
+    const settings = [
+      ['aspect_ratio', 'aspectRatio', aspectRatio, async () => selectNativeAspectRatio(aspectRatio)],
+      ['resolution', 'resolution', resolution, async () => selectComposerMenuOption(/resolution/i, resolution)],
+      ['format', 'format', format, async () => selectComposerMenuOption(/\bformat\b/i, format)],
+      ['model', 'model', (modelQuality && !['auto', 'default'].includes(String(modelQuality).toLowerCase())) ? modelQuality : null, async () => selectNativeModelQuality(modelQuality)]
+    ];
+    for (const [name, kind, want, apply] of settings) {
+      if (!want) { add(name, null, 'not requested', readComposerSetting(kind)); continue; }
+      const matches = (v) => v != null && String(v).toLowerCase().replace(/\s/g, '').includes(String(want).toLowerCase().replace(/\s/g, ''));
+      let seen = readComposerSetting(kind);
+      if (seen != null && !matches(seen)) {
+        try { await apply(); } catch (e) {}
+        await new Promise(r => setTimeout(r, 300));
+        seen = readComposerSetting(kind);
+      }
+      add(name, seen == null ? null : matches(seen), want, seen == null ? 'not readable' : seen);
+    }
+    const failed = items.filter(i => i.ok === false);
+    const summary = items.map(i => `${i.name}: ${i.ok === true ? 'OK' : i.ok === false ? 'FAIL' : 'unverified'} (want ${i.expected}, page ${i.seen})`).join('; ');
+    return { ok: failed.length === 0, items, failed, summary };
   }
 
   async function ensureCreateImageMode(jobId = null, targetAspectRatio = '1:1') {
@@ -1998,7 +2113,7 @@
         reportProgress(jobId, 'connecting', 'Composer not found; reloading a clean chat page and retrying...');
         if (keepAlivePort) keepAlivePort.disconnect();
         activeRunningJobId = null;
-        window.location.assign(`${u ? u[0] : ''}/app`);
+        navigateCleanChat(u ? u[0] : '');
         return;
       }
       if (keepAlivePort) keepAlivePort.disconnect();
@@ -2046,7 +2161,7 @@
       if (/\/app\/[a-zA-Z0-9_-]{8,}/.test(window.location.pathname)) {
         const u = window.location.pathname.match(/^\/u\/\d+/);
         console.warn(`[MythicFrame BEI] New chat did not open (was ${threadBefore}, now ${window.location.pathname}); loading a clean chat page.`);
-        window.location.assign(`${u ? u[0] : ''}/app`);
+        navigateCleanChat(u ? u[0] : '');
         return;
       }
     }
@@ -2063,7 +2178,7 @@
           reportProgress(jobId, 'connecting', 'Chat is not empty; loading a clean new chat...');
           if (keepAlivePort) keepAlivePort.disconnect();
           activeRunningJobId = null;
-          window.location.assign(`${u ? u[0] : ''}/app`);
+          navigateCleanChat(u ? u[0] : '');
           return;
         }
         activeRunningJobId = null;
@@ -2144,6 +2259,7 @@
     setComposerText(composer, promptToSend);
     await new Promise(r => setTimeout(r, 450));
 
+    let refChatPath = null;
     // 4b. Reference gate: the character reference must be attached in THIS chat before sending.
     // Never send without it and never open a new chat for this: re-attach in place once, then fail.
     if (images && images.length > 0) {
@@ -2166,6 +2282,8 @@
         } catch (e) {}
         return;
       }
+      refChatPath = window.location.pathname;
+      reportProgress(jobId, 'references_confirmed', `Reference confirmed in composer (${attached}/${images.length}) in ${refChatPath}.`);
       await new Promise(r => setTimeout(r, 600));
     }
 
@@ -2278,6 +2396,25 @@
     }
 
     // Click send button
+    if (!contextAlive()) return;
+    // PRE-SEND CHECKLIST: references, same chat, prompt text, Create image tag, aspect ratio, resolution, format, model.
+    {
+      const extras = pageJobExtras.get(jobId) || {};
+      const check = await runPreSendChecklist({ images, refChatPath, promptToSend, aspectRatio, modelQuality, resolution: extras.resolution, format: extras.format });
+      console.log(`[MythicFrame BEI] Pre-send checklist: ${check.summary}`);
+      reportProgress(jobId, check.ok ? 'presend_checklist_ok' : 'presend_checklist_failed', `Pre-send checklist: ${check.summary}`);
+      if (!check.ok) {
+        const refFail = check.failed.some(i => i.name === 'references' || i.name === 'same_chat');
+        clearComposer();
+        activeRunningJobId = null;
+        if (keepAlivePort) keepAlivePort.disconnect();
+        const what = check.failed.map(i => `${i.name} (want ${i.expected}, page ${i.seen})`).join(', ');
+        try {
+          chrome.runtime.sendMessage({ type: 'GENERATION_FAILED', data: { jobId, error: `${refFail ? 'Reference image not attached at send time' : 'Pre-send checklist failed'}: ${what}. Prompt was not sent, no quota used.`, checklist: check.items } });
+        } catch (e) {}
+        return;
+      }
+    }
     if (sendBtn) {
       console.log('ðŸš€ [MythicFrame BEI] Send button found and clicked!');
       sendBtn.click();
@@ -3217,7 +3354,28 @@
     }
 
     if (request.action === 'EXECUTE_PROMPT') {
-      const { jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode, ownSnippet } = request.data || {};
+      const { jobId, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode, ownSnippet, resolution, format } = request.data || {};
+      if (!contextAlive()) { sendResponse({ success: false, error: 'orphaned content script' }); return true; }
+      if (jobId) pageJobExtras.set(jobId, { resolution: resolution || null, format: format || null });
+      // Another job is still running in this tab (e.g. two AI clients sent jobs to the same account).
+      // Running both at once made them fight over the composer and navigation. Wait for it to finish.
+      if (activeRunningJobId && activeRunningJobId !== jobId) {
+        const waitingFor = activeRunningJobId;
+        console.warn(`[MythicFrame BEI] Job ${jobId} arrived while job ${waitingFor} is running in this tab; queued until it finishes.`);
+        reportProgress(jobId, 'queued', `Waiting for job ${waitingFor} to finish in this tab...`);
+        (async () => {
+          const start = Date.now();
+          while (activeRunningJobId && activeRunningJobId !== jobId && Date.now() - start < 20 * 60 * 1000) {
+            await new Promise(r => setTimeout(r, 1000));
+            if (!contextAlive()) return;
+            if ((Date.now() - start) % 15000 < 1000) reportProgress(jobId, 'queued', `Still waiting for job ${waitingFor} to finish in this tab...`);
+          }
+          await new Promise(r => setTimeout(r, 1500));
+          executePrompt(jobId, prompt, timeoutSeconds, images, quality || 'ultra_original', aspectRatio || '1:1', modelQuality || 'auto', 0, chatSessionMode || 'same_chat', mode || 'image', ownSnippet || '');
+        })();
+        sendResponse({ success: true, started: false, queued: true });
+        return true;
+      }
       executePrompt(jobId, prompt, timeoutSeconds, images, quality || 'ultra_original', aspectRatio || '1:1', modelQuality || 'auto', 0, chatSessionMode || 'same_chat', mode || 'image', ownSnippet || '');
       sendResponse({ success: true, started: true });
       return true;
@@ -3237,6 +3395,7 @@
 
     if (request.action === 'RECOVER_JOB') {
       const { jobId, prompt, chatUrl, quality, aspectRatio, modelQuality, images = [] } = request.data || {};
+      if (!contextAlive()) { sendResponse({ success: false }); return true; }
       handleJobRecovery(jobId, prompt, chatUrl, quality || 'ultra_original', aspectRatio || '1:1', modelQuality || 'auto', images);
       sendResponse({ success: true, recovering: true });
       return true;

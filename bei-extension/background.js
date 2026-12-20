@@ -227,7 +227,7 @@ function buildRerouteJob(job, jobId, slot) {
     tabMode: job.tabMode, bringTabToFront: job.bringTabToFront, chatSessionMode: job.chatSessionMode || 'new_chat',
     tabSessionId: job.tabSessionId, quality: job.quality, dispatchMode: job.dispatchMode, mode: job.mode || 'image', projectId: job.projectId || 'default',
     source: job.source, receivedAt: job.receivedAt || Date.now(), deadline: Date.now() + 30 * 60 * 1000, limitRerouted: true,
-    allowReroute: job.allowReroute, allowedSlots: job.allowedSlots
+    allowReroute: job.allowReroute, allowedSlots: job.allowedSlots, resolution: job.resolution, format: job.format
   };
 }
 
@@ -1704,7 +1704,7 @@ async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds 
         const timer = setTimeout(() => reject(new Error('tabs.sendMessage timeout after 4s')), 4000);
         chrome.tabs.sendMessage(tabId, {
           action: "EXECUTE_PROMPT",
-          data: { jobId, target, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode, ownSnippet }
+          data: { jobId, target, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode, ownSnippet, resolution: activeJobs.get(jobId)?.resolution, format: activeJobs.get(jobId)?.format }
         }, (response) => {
           clearTimeout(timer);
           if (chrome.runtime.lastError) {
@@ -1736,7 +1736,7 @@ async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds 
       const timer = setTimeout(() => reject(new Error('tabs.sendMessage reload attempt timeout after 4s')), 4000);
       chrome.tabs.sendMessage(tabId, {
         action: "EXECUTE_PROMPT",
-        data: { jobId, target, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode, ownSnippet }
+        data: { jobId, target, prompt, timeoutSeconds, images, quality, aspectRatio, modelQuality, chatSessionMode, mode, ownSnippet, resolution: activeJobs.get(jobId)?.resolution, format: activeJobs.get(jobId)?.format }
       }, (response) => {
         clearTimeout(timer);
         if (chrome.runtime.lastError) {
@@ -2546,6 +2546,7 @@ async function startJobOnTab(job, tabId) {
   activeJobs.set(jobId, {
     tabId, target, prompt, fullPrompt, images, timeoutSeconds, tabMode, bringTabToFront, quality,
     accountSlot, aspectRatio, modelQuality, submitted: false, dispatchMode: dispatchMode || 'single',
+    resolution: job.resolution, format: job.format,
     projectId, chatMode, chatReason, receivedAt: job.receivedAt, startedAt: Date.now(),
     source, deadline: job.deadline, tabSessionId: job.tabSessionId, chatSessionMode: job.chatSessionMode, mode: job.mode || 'image',
     limitRerouted: Boolean(job.limitRerouted)
@@ -2998,6 +2999,7 @@ async function handleBridgeCommand(msg) {
       tabMode, bringTabToFront, chatSessionMode, mode, tabSessionId, quality, dispatchMode,
       projectId: projectId || 'default', source, receivedAt,
       allowReroute: data.allowReroute !== false, allowedSlots: allowedSlots || undefined,
+      resolution: data.resolution || undefined, format: data.format || undefined,
       deadline: receivedAt + 30 * 60 * 1000 // hard safety net; the server normally cancels much earlier
     };
     try {
@@ -3103,6 +3105,14 @@ async function handleBridgeCommand(msg) {
     }
     const tabs = await discoverTabs();
     const matched = tabs.find(t => t.target === target && t.accountSlot === parsedSlot);
+    // Never navigate a tab that has a job on it: another client's reset-session moved the tab
+    // away mid-job (after the reference upload), so the prompt went out without its reference.
+    const busyJob = matched && Array.from(activeJobs.values()).find(j => j.tabId === matched.tabId);
+    if (matched && (busyJob || busyTabs.has(matched.tabId))) {
+      console.log(`[MythicFrame BEI] reset-session skipped: tab ${matched.tabId} is running job ${busyJob ? busyJob.jobId : '(busy)'}. The next job opens its own new chat.`);
+      emitAuditLog('RESET_SKIPPED', `reset-session skipped for busy tab ${matched.tabId}`, { tabId: matched.tabId, accountSlot: parsedSlot });
+      return;
+    }
     if (matched) {
       console.log(`[MythicFrame BEI] Resetting tab ${matched.tabId} to clean /u/${parsedSlot}/app on session clear...`);
       try {

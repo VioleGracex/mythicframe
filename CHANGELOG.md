@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.8.6] — 2026-12-20
+
+### Added
+- Pre-send checklist, run right before the send click and shown in progress (`presend_checklist_ok` / `presend_checklist_failed`):
+  - Blocking: references attached (count), still in the chat where they were uploaded, prompt text in the composer, Create image tag on.
+  - Settings: aspect ratio, resolution, format, model. When the page shows a different value, it is re-selected once; the job fails only if the page still shows a different value. A value the page does not show is listed as unverified.
+  - A failed check clears the composer and fails the job without sending (reason `reference_missing` or `presend_check_failed`, with the checklist in the error).
+- New optional request options `resolution` and `format` (MCP `mythic_bei_generate` and the bridge) pick values in Gemini's Resolution and Format menus.
+- Model picker readback understands Gemini's new names (Auto, Helium, Neon, Carbon).
+
+## [1.8.5] — 2026-12-20
+
+### Fixed
+- Before pressing send, BEI checks the tab is still in the chat where the reference was uploaded and the reference is still attached. If not, the job fails with reason `reference_missing` and nothing is sent, so no quota is used. Progress shows `references_confirmed` with the chat path.
+- MCP: `chatSessionMode` description tells the calling AI when to pick `same_chat` or `new_chat`; results show `Chat ID`.
+
+## [1.8.4] — 2026-12-20
+
+### Fixed
+- Two jobs fighting over one Gemini tab: a second job sent to a tab that is already running one (for example from two AI clients on the same account) started at once and both acted on the page, so the tab moved to another chat after the reference upload and the prompt went out without its reference. The tab now runs one job at a time; the second waits.
+- After the extension is reloaded, the old content script copy kept running in open Gemini tabs next to the new one (the old copy clicked sidebar chats). It now stops acting on the page once it detects the reload.
+- `reset-session` no longer navigates a tab that has a job running on it.
+
 ## [1.8.3] — 2026-12-20
 
 ### Fixed

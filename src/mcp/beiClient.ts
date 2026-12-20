@@ -57,6 +57,9 @@ export interface BEIGenerateOptions {
   quality?: 'standard' | 'high' | 'ultra_original';
   dispatchMode?: 'single' | 'multi';
   chatSessionMode?: 'same_chat' | 'temporary_chat' | 'new_chat';
+  /** Value to pick in Gemini's Resolution / Format composer menus; checked before send. */
+  resolution?: string;
+  format?: string;
   /** Generation mode: 'image' (default) or 'gif'/'animate' (animated output kept as raw bytes). Restyle/design/visualize are prompt presets. */
   mode?: 'image' | 'gif' | 'animate' | 'restyle' | 'design' | 'visualize';
   /** Project the job belongs to. A tab switching to a different project always starts a new chat. */
@@ -609,6 +612,8 @@ export async function generateWithBEI(options: BEIGenerateOptions): Promise<BEIG
     chatSessionMode,
     mode,
     cutout: options.cutout,
+    resolution: options.resolution,
+    format: options.format,
     projectId: projectId || 'default',
     source: 'mcp',
     proEmails
