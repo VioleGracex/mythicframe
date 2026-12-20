@@ -542,9 +542,13 @@ let projectDirManual = false; // true once the user saves a folder in the popup
 let storedDefaultModelQuality = 'auto';
 let storedDefaultAspectRatio = '1:1';
 let cleanCutoutMode = true;
+let noAiSlopMode = false;
 
 const CLEAN_CUTOUT_MARKER = '[CLEAN CUTOUT SILHOUETTE]';
 const CLEAN_CUTOUT_DIRECTIVE = `\n${CLEAN_CUTOUT_MARKER}: Design for clean 1-click background removal. Group hair into solid, cohesive, chunky locks with NO loose stray hairs and NO tiny enclosed background holes between hair strands, ropes, straps, chains, fingers, or weapon gaps; keep ropes, belts, and accessories flush against the body/clothing. Render a crisp, hard-edged outer silhouette with zero glowing aura, mist, floating particles, soft rim-light bleed, or semi-transparent anti-aliased white/pink/green edge fringes. Place on a pure, flat, uniform solid #FFFFFF background with zero gradients, zero floor/cast shadows, and zero background color spill onto character edges.`;
+
+const NO_AI_SLOP_MARKER = '[NO AI SLOP]';
+const NO_AI_SLOP_DIRECTIVE = `\n${NO_AI_SLOP_MARKER}: Render with an authentic human-crafted aesthetic. Use matte tactile surfaces with natural micro-imperfections, subtle grain and material wear, slightly asymmetric candid composition, off-center natural framing, a single motivated physical light source with realistic deep shadows, a restrained muted natural color palette, and varied intentional level of detail with quiet breathing room. STRICTLY AVOID: plastic or glossy sheen, airbrushed skin, 3D render/Unreal Engine/Octane look, harsh rim light or glowing halos, everywhere volumetric haze, teal-and-orange color grading, neon cyan or purple gradients, yellow tint filter, oversaturation, dead-center hyper-symmetry, and over-rendered noise.`;
 
 // Job ids whose sender said the cutout directive doesn't fit (backgrounds, maps, UI, scenes).
 const noCutoutJobIds = new Set();
@@ -561,8 +565,15 @@ function applyCleanCutoutDirective(prompt, mode = 'image', jobId = null) {
   if (prompt.includes(CLEAN_CUTOUT_MARKER)) return prompt;
   return `${prompt}${CLEAN_CUTOUT_DIRECTIVE}`;
 }
+
+function applyNoAiSlopDirective(prompt, mode = 'image') {
+  if (!noAiSlopMode || !prompt || typeof prompt !== 'string') return prompt;
+  if (mode === 'text') return prompt;
+  if (prompt.includes(NO_AI_SLOP_MARKER)) return prompt;
+  return `${prompt}${NO_AI_SLOP_DIRECTIVE}`;
+}
 if (chrome.storage && chrome.storage.local) {
-  chrome.storage.local.get(['mythicProjectDir', 'mythicProjectDirManual', 'mythicKnownGoogleAccounts', 'defaultModelQuality', 'defaultAspectRatio', 'cleanCutoutMode'], (result) => {
+  chrome.storage.local.get(['mythicProjectDir', 'mythicProjectDirManual', 'mythicKnownGoogleAccounts', 'defaultModelQuality', 'defaultAspectRatio', 'cleanCutoutMode', 'noAiSlopMode'], (result) => {
     if (result && result.mythicProjectDir) {
       currentProjectDir = result.mythicProjectDir;
     }
@@ -575,6 +586,9 @@ if (chrome.storage && chrome.storage.local) {
     }
     if (result && typeof result.cleanCutoutMode === 'boolean') {
       cleanCutoutMode = result.cleanCutoutMode;
+    }
+    if (result && typeof result.noAiSlopMode === 'boolean') {
+      noAiSlopMode = result.noAiSlopMode;
     }
     if (result && Array.isArray(result.mythicKnownGoogleAccounts)) {
       result.mythicKnownGoogleAccounts.forEach(acc => {
@@ -594,6 +608,9 @@ if (chrome.storage && chrome.storage.local) {
         if (changes.mythicProjectDir) currentProjectDir = changes.mythicProjectDir.newValue || DEFAULT_PROJECT_DIR;
         if (changes.cleanCutoutMode && typeof changes.cleanCutoutMode.newValue === 'boolean') {
           cleanCutoutMode = changes.cleanCutoutMode.newValue;
+        }
+        if (changes.noAiSlopMode && typeof changes.noAiSlopMode.newValue === 'boolean') {
+          noAiSlopMode = changes.noAiSlopMode.newValue;
         }
       }
     });
@@ -1696,6 +1713,7 @@ async function findOrCreateTab(target, accountSlot = 0, tabMode = 'new_window_gr
  */
 async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds = 900, accountSlot = 0, images = [], tabMode = 'new_window_group', bringTabToFront = false, aspectRatio = '1:1', quality = 'ultra_original', modelQuality = 'auto', chatSessionMode = 'same_chat', mode = 'image', ownSnippet = '') {
   prompt = applyCleanCutoutDirective(prompt, mode, jobId);
+  prompt = applyNoAiSlopDirective(prompt, mode);
   // Step 1: Attempt direct message dispatch with script injection
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
@@ -3730,6 +3748,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       chrome.storage.local.set({ cleanCutoutMode });
     }
     sendResponse({ success: true, enabled: cleanCutoutMode });
+    return true;
+  }
+
+  if (message.type === "GET_NO_AI_SLOP_MODE") {
+    sendResponse({ enabled: noAiSlopMode });
+    return true;
+  }
+
+  if (message.type === "SET_NO_AI_SLOP_MODE") {
+    noAiSlopMode = Boolean(message.enabled);
+    if (chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ noAiSlopMode });
+    }
+    sendResponse({ success: true, enabled: noAiSlopMode });
     return true;
   }
 

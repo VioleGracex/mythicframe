@@ -707,4 +707,32 @@ document.addEventListener('DOMContentLoaded', () => {
     const currentlyEnabled = cutoutToggle ? cutoutToggle.checked : true;
     setCutoutMode(!currentlyEnabled);
   });
+
+  // No AI Slop Mode toggle
+  const noAiSlopToggle = document.getElementById('noAiSlopModeToggle');
+  const noAiSlopBadge = document.getElementById('noAiSlopModeBadge');
+
+  function renderNoAiSlopModeUI(enabled) {
+    if (noAiSlopToggle) noAiSlopToggle.checked = Boolean(enabled);
+    if (noAiSlopBadge) {
+      noAiSlopBadge.textContent = enabled ? 'Active' : 'Off';
+      noAiSlopBadge.className = enabled ? 'badge badge-connected' : 'badge badge-disconnected';
+    }
+  }
+
+  function setNoAiSlopMode(enabled) {
+    const next = Boolean(enabled);
+    renderNoAiSlopModeUI(next);
+    chrome.storage.local.set({ noAiSlopMode: next });
+    chrome.runtime.sendMessage({ type: 'SET_NO_AI_SLOP_MODE', enabled: next });
+  }
+
+  chrome.storage.local.get(['noAiSlopMode'], (res) => {
+    const initial = (res && typeof res.noAiSlopMode === 'boolean') ? res.noAiSlopMode : false;
+    renderNoAiSlopModeUI(initial);
+  });
+
+  noAiSlopToggle?.addEventListener('change', (e) => {
+    setNoAiSlopMode(e.target.checked);
+  });
 });
