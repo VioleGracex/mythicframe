@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.8.2] — 2026-12-20
+
+### Fixed
+- BEI no longer sends a prompt before the character reference is attached. Before pressing send it waits up to 20s for the reference to show in the composer, re-attaches it once in the same chat (no new chat), and fails the job with reason `reference_missing` instead of sending without it.
+
 ## [1.8.1] — 2026-12-20 *(BEI Extension v1.8.1)*
 
 ### Fixed

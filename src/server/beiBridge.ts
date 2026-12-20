@@ -246,6 +246,7 @@ export function classifyFailureReason(message: string, isCancelled = false): str
   if (/blocked by local BEI_BLOCKED_EMAILS|not in allowedSlots|reroute disabled/i.test(m)) return 'blocked';
   if (/text instead of an image|finished without an image/i.test(m)) return 'text_only';
   if (/stale/i.test(m)) return 'stale_result';
+  if (/Reference image not attached/i.test(m)) return 'reference_missing';
   if (/composer/i.test(m)) return 'composer_missing';
   if (/Prompt not found in the chat/i.test(m)) return 'prompt_lost';
   if (/tab was closed|tab closed/i.test(m)) return 'tab_closed';

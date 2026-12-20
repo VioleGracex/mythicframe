@@ -1457,6 +1457,33 @@
     }
   }
 
+  function countAttachedImages() {
+    const composer = getComposerElement();
+    const box = composer ? (composer.closest('.bottom-container, .input-area, .chat-input-container, form, main') || composer.parentElement || document.body) : document.body;
+    const chips = Array.from(box.querySelectorAll(
+      "[data-test-id*='attachment'], [data-test-id*='file'], mat-chip, mat-chip-row, .attachment-card, [class*='attachment'], [class*='uploader-preview'], [class*='file-preview'], [class*='image-preview'], [class*='thumbnail-wrapper'], [class*='media-preview'], [class*='preview-item'], xap-file-preview, xap-media-preview"
+    )).filter(c => !c.closest('header, nav, [role="navigation"]')).filter(c => {
+      const t = (c.textContent || '').toLowerCase();
+      return !t.includes('create image') && !t.includes('canvas') && !t.includes('deep research');
+    });
+    const imgs = Array.from(box.querySelectorAll('img')).filter(img => {
+      if (img.closest('header, nav, [role="navigation"], bard-user-menu, .gb_d, button[aria-label*="account" i]')) return false;
+      const src = img.src || '';
+      return src.startsWith('blob:') || src.startsWith('data:') || src.includes('googleusercontent.com');
+    });
+    return Math.max(chips.length, imgs.length);
+  }
+
+  async function waitForAttachedImages(expected, timeoutMs) {
+    const start = Date.now();
+    let n = countAttachedImages();
+    while (n < expected && Date.now() - start < timeoutMs) {
+      await new Promise(r => setTimeout(r, 500));
+      n = countAttachedImages();
+    }
+    return n;
+  }
+
   async function verifyPreSendState({ expectedPrompt, expectedImagesCount = 0, jobId = null }) {
     for (let attempt = 0; attempt < 3; attempt++) {
       let composer = getComposerElement();
@@ -1523,7 +1550,7 @@
             await new Promise(r => setTimeout(r, 1000));
             continue;
           } else {
-            console.warn('[MythicFrame BEI Verification] Proceeding with prompt dispatch despite unmounted attachment chip.');
+            return { ok: false, reason: `Reference image not attached in composer (${effectiveCount}/${expectedImagesCount}). Not sending without the character reference.` };
           }
         }
 
@@ -2077,6 +2104,31 @@
     reportProgress(jobId, 'submitting_prompt', 'Injecting prompt directive into composer...');
     setComposerText(composer, promptToSend);
     await new Promise(r => setTimeout(r, 450));
+
+    // 4b. Reference gate: the character reference must be attached in THIS chat before sending.
+    // Never send without it and never open a new chat for this: re-attach in place once, then fail.
+    if (images && images.length > 0) {
+      reportProgress(jobId, 'awaiting_reference', 'Waiting for the reference image to show in the composer...');
+      let attached = await waitForAttachedImages(images.length, 20000);
+      if (attached < images.length) {
+        reportProgress(jobId, 'reattaching_reference', `Reference not attached (${attached}/${images.length}). Re-attaching in the same chat...`);
+        await attachReferenceImages(images, getComposerElement() || composer, jobId, Math.max((timeoutSeconds || 150) * 1000, 120000));
+        attached = await waitForAttachedImages(images.length, 20000);
+        composer = getComposerElement() || composer;
+        if (attached >= images.length && !(composer.innerText || composer.value || '').trim()) {
+          setComposerText(composer, promptToSend);
+        }
+      }
+      if (attached < images.length) {
+        clearComposer();
+        if (keepAlivePort) keepAlivePort.disconnect();
+        try {
+          chrome.runtime.sendMessage({ type: 'GENERATION_FAILED', data: { jobId, error: `Reference image not attached (${attached}/${images.length}); prompt was not sent so a different character is not drawn.` } });
+        } catch (e) {}
+        return;
+      }
+      await new Promise(r => setTimeout(r, 600));
+    }
 
     // 5. STRICT PRE-SEND VERIFICATION GATE ("THE BOUNCER")
     reportProgress(jobId, 'verifying', 'Verifying composer state before submission...');
