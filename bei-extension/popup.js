@@ -53,6 +53,8 @@ async function checkBridgeStatus() {
           feedback.style.display = 'none';
           feedback.dataset.isError = '0';
         }
+        const serverControlsRow = document.getElementById('serverControlsRow');
+        if (serverControlsRow) serverControlsRow.style.display = 'flex';
         return data;
       }
     } catch (e) {}
@@ -65,6 +67,8 @@ async function checkBridgeStatus() {
     badge.textContent = 'Offline';
     badge.className = 'badge badge-disconnected';
   }
+  const serverControlsRow = document.getElementById('serverControlsRow');
+  if (serverControlsRow) serverControlsRow.style.display = workerConnected ? 'flex' : 'none';
   return null;
 }
 
@@ -430,6 +434,57 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   document.getElementById('restartServerBtn').addEventListener('click', () => controlServer('restart'));
   document.getElementById('stopServerBtn').addEventListener('click', () => controlServer('stop'));
+
+  async function captureGeminiUi() {
+    const feedback = document.getElementById('launcherFeedback');
+    const show = (text, isError = false) => {
+      if (!feedback) return;
+      feedback.textContent = text;
+      feedback.style.display = 'block';
+      feedback.style.color = isError ? '#f87171' : '#4ade80';
+      feedback.dataset.isError = isError ? '1' : '0';
+    };
+    try {
+      const active = await chrome.tabs.query({ active: true, currentWindow: true });
+      let tab = active.find(t => (t.url || '').includes('gemini.google.com'));
+      if (!tab) {
+        const all = await chrome.tabs.query({ url: '*://gemini.google.com/*' });
+        tab = all[0];
+      }
+      if (!tab || !tab.id) { show('No open Gemini tab found.', true); return; }
+      const resp = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Capture timed out')), 4000);
+        chrome.tabs.sendMessage(tab.id, { action: 'CAPTURE_DOM_SNAPSHOT', data: { reason: 'manual' } }, (r) => {
+          clearTimeout(timer);
+          if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+          else resolve(r);
+        });
+      });
+      if (!resp || !resp.success || !resp.snapshot) { show('Could not capture Gemini UI (reload the Gemini tab).', true); return; }
+      try {
+        const save = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/dom-snapshot`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'manual', snapshot: resp.snapshot }),
+          signal: AbortSignal.timeout(3000)
+        });
+        if (save.ok) {
+          const data = await save.json().catch(() => ({}));
+          show(`Saved UI snapshot: ${data.file || 'logs/dom'}`);
+          setTimeout(() => { if (feedback && feedback.dataset.isError !== '1') feedback.style.display = 'none'; }, 3500);
+          return;
+        }
+      } catch (e) {}
+      // Bridge offline fallback: download snapshot JSON directly.
+      const blob = new Blob([JSON.stringify(resp.snapshot, null, 2)], { type: 'application/json' });
+      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `gemini_dom_${Date.now()}.json` });
+      a.click();
+      show('Bridge offline; downloaded UI snapshot JSON.');
+    } catch (e) {
+      show(`Capture failed: ${e.message || e}`, true);
+    }
+  }
+  const captureUiBtn = document.getElementById('captureUiBtn');
+  if (captureUiBtn) captureUiBtn.addEventListener('click', captureGeminiUi);
 
   async function openBeiFolder() {
     const feedback = document.getElementById('launcherFeedback');

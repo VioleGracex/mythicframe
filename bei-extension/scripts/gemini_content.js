@@ -652,7 +652,8 @@
         if (!isNearComposer && !aria.includes('create image')) return false;
 
         return text.includes('create image') || text === 'image' || text === 'imagen' ||
-               aria.includes('create image') || aria.includes('remove create image');
+               aria.includes('create image') || aria.includes('remove create image') ||
+               aria === 'close images' || aria.includes('close images');
       });
     } catch (e) {
       return false;
@@ -729,12 +730,17 @@
       console.log(`[MythicFrame BEI] Selecting native aspect ratio: ${normalizedRatio}...`);
 
       // 1. Locate Aspect ratio button under/around composer
-      const candidates = Array.from(document.querySelectorAll(
+      // Only inside the composer card. Searching the whole page clicked a sidebar chat titled
+      // "Generate 8 separate images. Aspect Ratio/Size ..." and moved the job into that old chat.
+      const arBox = getComposerBox();
+      if (!arBox) return;
+      const candidates = Array.from(arBox.querySelectorAll(
         "button, [role='button'], .aspect-ratio-button, [aria-label*='Aspect ratio' i], [mattooltip*='Aspect ratio' i]"
       ));
       
       const arBtn = candidates.find(b => {
         if (b.closest('[role="menu"], .cdk-overlay-pane')) return false;
+        if (isInsideNavigationOrSidebar(b) || b.closest('a[href*="/app/"]')) return false;
         const text = (b.textContent || '').trim().toLowerCase();
         const aria = [b.getAttribute('aria-label'), b.getAttribute('mattooltip'), b.getAttribute('data-tooltip'), b.getAttribute('title')].filter(Boolean).join(' ').toLowerCase();
         return text.includes('aspect ratio') || aria.includes('aspect ratio') ||
@@ -793,12 +799,16 @@
       console.log(`[MythicFrame BEI] Selecting native model quality / thinking depth: ${q}...`);
 
       // 1. Locate Model / Thinking depth button under/around composer or navigation
-      const candidates = Array.from(document.querySelectorAll(
+      // Only inside the composer card: a sidebar chat named e.g. "... model sheet" matched 'model'.
+      const mBox = getComposerBox();
+      if (!mBox) return;
+      const candidates = Array.from(mBox.querySelectorAll(
         "button, [role='button'], .model-selector, [aria-label*='model' i], [aria-label*='thinking' i], [aria-label*='depth' i], [mattooltip*='model' i], [mattooltip*='thinking' i]"
       ));
 
       const modelBtn = candidates.find(b => {
         if (b.closest('[role="menu"], .cdk-overlay-pane')) return false;
+        if (isInsideNavigationOrSidebar(b) || b.closest('a[href*="/app/"]')) return false;
         const text = (b.textContent || '').trim().toLowerCase();
         const aria = (b.getAttribute('aria-label') || '').toLowerCase();
         return aria.includes('model') || aria.includes('thinking') || aria.includes('depth') ||
@@ -862,6 +872,51 @@
     }
   }
 
+  /** Redacted, lightweight UI snapshot (composer, open menu, last reply, sidebar sample) for debugging selectors without guessing. */
+  function captureGeminiDomSnapshot(reason = 'manual') {
+    try {
+      const red = (s) => String(s || '').replace(/[\w.-]+@[\w.-]+\.\w+/g, '[EMAIL]').trim().slice(0, 120);
+      const info = (el) => !el ? null : ({
+        tag: el.tagName.toLowerCase(),
+        id: el.id || undefined,
+        cls: typeof el.className === 'string' ? el.className.trim().slice(0, 120) : undefined,
+        role: el.getAttribute('role') || undefined,
+        testId: el.getAttribute('data-test-id') || el.getAttribute('data-testid') || undefined,
+        aria: red(el.getAttribute('aria-label')) || undefined,
+        tooltip: red(el.getAttribute('mattooltip') || el.getAttribute('title')) || undefined,
+        href: el.getAttribute('href') ? (el.getAttribute('href').match(/\/app\/[a-zA-Z0-9_-]+/) ? '/app/[CHAT_ID]' : el.getAttribute('href')) : undefined,
+        text: red(el.textContent) || undefined,
+        icon: el.querySelector('mat-icon')?.getAttribute('fonticon') || el.querySelector('mat-icon')?.getAttribute('data-mat-icon-name') || red(el.querySelector('mat-icon')?.textContent) || undefined
+      });
+      const composer = getComposerElement();
+      const chain = [];
+      for (let n = composer, i = 0; n && i < 8; n = n.parentElement, i++) chain.push(info(n));
+      const root = getComposerBox() || composer?.parentElement?.parentElement || document.body;
+      const composerButtons = Array.from(root.querySelectorAll('button, [role="button"], mat-chip, mat-chip-row, input[type="file"]')).map(info);
+      const overlayItems = Array.from(document.querySelectorAll('.cdk-overlay-container [role="menuitem"], .cdk-overlay-container [role="option"], .cdk-overlay-container [role="menuitemradio"], .cdk-overlay-container button')).map(info);
+      const lastResp = Array.from(document.querySelectorAll('model-response')).at(-1);
+      const respMedia = lastResp ? Array.from(lastResp.querySelectorAll('img, video, canvas, source, generated-video, button, [class*="gif" i], [class*="video" i]')).slice(0, 30).map(info) : [];
+      const respCustomTags = lastResp ? Array.from(new Set(Array.from(lastResp.querySelectorAll('*')).map(e => e.tagName.toLowerCase()).filter(t => t.includes('-')))).slice(0, 25) : [];
+      const navLink = document.querySelector('nav a[href*="/app/"], [role="navigation"] a[href*="/app/"], bard-sidenav a[href*="/app/"]');
+      const sidebarSample = navLink ? { link: info(navLink), parent: info(navLink.parentElement), nav: info(navLink.closest('nav, [role="navigation"], bard-sidenav, mat-sidenav')) } : null;
+      return {
+        reason,
+        capturedAt: new Date().toISOString(),
+        url: window.location.pathname.replace(/\/app\/[a-zA-Z0-9_-]+/, '/app/[CHAT_ID]'),
+        viewport: { w: window.innerWidth, h: window.innerHeight },
+        composerChain: chain,
+        composerRoot: info(root),
+        composerButtons,
+        overlayItems,
+        respCustomTags,
+        respMedia,
+        sidebarSample
+      };
+    } catch (e) {
+      return { reason, error: e?.message || String(e), url: window.location.pathname };
+    }
+  }
+
   function isInsideNavigationOrSidebar(el) {
     if (!el || !el.closest) return false;
     return Boolean(el.closest(
@@ -878,8 +933,8 @@
   }
 
   function findComposerControl(re) {
-    const composer = getComposerElement();
-    const box = composer ? (composer.closest('.bottom-container, .input-area, .chat-input-container, form, main') || document.body) : document.body;
+    const box = getComposerBox();
+    if (!box) return null;
     return Array.from(box.querySelectorAll("button, [role='button']"))
       .filter(b => !b.closest('[role="menu"], .cdk-overlay-pane') && !isInsideNavigationOrSidebar(b))
       .find(b => re.test(controlLabel(b))) || null;
@@ -892,8 +947,12 @@
     if (controlLabel(btn).toLowerCase().includes(want)) return true;
     btn.click();
     await new Promise(r => setTimeout(r, 300));
-    const opts = Array.from(document.querySelectorAll(".cdk-overlay-pane [role='menuitem'], .cdk-overlay-pane [role='option'], .cdk-overlay-pane [role='menuitemradio'], .cdk-overlay-pane button, [role='menu'] [role='menuitem']"));
-    const opt = opts.find(o => (o.textContent || '').trim().toLowerCase().includes(want));
+    const opts = Array.from(document.querySelectorAll(".cdk-overlay-pane input-companion-item[role='menuitemradio'], .cdk-overlay-pane gem-menu-item[role='menuitem'], .cdk-overlay-pane [role='menuitem'], .cdk-overlay-pane [role='option'], .cdk-overlay-pane [role='menuitemradio'], .cdk-overlay-pane button, [role='menu'] [role='menuitem']"));
+    const opt = opts.find(o => {
+      const t = (o.textContent || '').trim().toLowerCase();
+      const a = (o.getAttribute('aria-label') || '').trim().toLowerCase();
+      return t === want || a === want || t.includes(want) || a.includes(want);
+    });
     if (opt) { opt.click(); await new Promise(r => setTimeout(r, 250)); }
     const bd = document.querySelector('.cdk-overlay-backdrop');
     if (bd) bd.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -937,7 +996,7 @@
     const add = (name, ok, expected, seen) => items.push({ name, ok, expected, seen });
     // The chat must not change between the start of the job and send (with or without references).
     add('same_chat_as_start', !refChatPath || window.location.pathname === refChatPath, refChatPath, window.location.pathname);
-    if (newChat) add('new_chat_clean', /^(\/u\/\d+)?\/app\/?$/.test(window.location.pathname) && document.querySelectorAll('user-query').length === 0, 'bare /app, no earlier messages', `${window.location.pathname}, ${document.querySelectorAll('user-query').length} messages`);
+    if (newChat) add('new_chat_clean', /^(\/u\/\d+)?\/(app|image)\/?$/.test(window.location.pathname) && document.querySelectorAll('user-query').length === 0, 'bare /app or /image, no earlier messages', `${window.location.pathname}, ${document.querySelectorAll('user-query').length} messages`);
     const n = images ? images.length : 0;
     if (n > 0) {
       const found = countAttachedImages();
@@ -1598,14 +1657,29 @@
   function getComposerBox() {
     const composer = getComposerElement();
     if (!composer) return null;
-    return composer.closest('input-area-v2, .input-area, .chat-input-container, .text-input-field, form') || composer.parentElement;
+    // Walk up from the input while the parent holds no chat history and no sidebar. The result is the
+    // whole composer card: attachment strip, text field, tool chips, Aspect ratio / Format / Resolution
+    // row and the model picker. (A fixed selector stopped at the text field: reference count 0/1.)
+    const forbidden = 'model-response, user-query, nav, [role="navigation"], mat-sidenav, bard-sidenav, side-navigation, .conversations-container, .chat-history';
+    let el = composer;
+    while (el.parentElement && el.parentElement !== document.body && el.parentElement !== document.documentElement) {
+      const p = el.parentElement;
+      if (p.matches(forbidden) || p.querySelector(forbidden)) break;
+      el = p;
+    }
+    return el;
   }
 
   function countAttachedImages() {
     const box = getComposerBox();
     if (!box) return 0;
-    const sel = "[data-test-id*='attachment'], [data-test-id*='file'], mat-chip, mat-chip-row, .attachment-card, [class*='uploader-preview'], [class*='file-preview'], [class*='image-preview'], xap-file-preview, xap-media-preview";
     const inHistory = (el) => el.closest('model-response, user-query, nav, [role="navigation"], header') || isInsideNavigationOrSidebar(el);
+    // Exact Gemini DOM chip (verified from live capture): uploader-file-preview.file-preview-chip / img.gem-attachment-style-img
+    const exactChips = Array.from(box.querySelectorAll('uploader-file-preview.file-preview-chip')).filter(c => !inHistory(c));
+    if (exactChips.length > 0) return exactChips.length;
+    const exactImgs = new Set(Array.from(box.querySelectorAll('img.gem-attachment-style-img')).filter(img => !inHistory(img)).map(img => img.src));
+    if (exactImgs.size > 0) return exactImgs.size;
+    const sel = "[data-test-id*='attachment'], [data-test-id*='file'], mat-chip, mat-chip-row, .attachment-card, [class*='uploader-preview'], [class*='file-preview'], [class*='image-preview'], xap-file-preview, xap-media-preview";
     const chips = Array.from(box.querySelectorAll(sel))
       .filter(c => !inHistory(c))
       .filter(c => !(c.parentElement && c.parentElement.closest(sel))) // count the outer chip only, not its nested parts
@@ -2242,7 +2316,7 @@
     // The chat this job works in, fixed BEFORE clearing/uploading. A switch to another thread during
     // upload used to be recorded as the "upload chat", so the same-chat check passed on the wrong chat.
     const jobChatPath = window.location.pathname;
-    const isBareApp = (p) => /^(\/u\/\d+)?\/app\/?$/.test(p);
+    const isBareApp = (p) => /^(\/u\/\d+)?\/(app|image)\/?$/.test(p);
     if (chatSessionMode === 'new_chat' && !isBareApp(jobChatPath)) {
       activeRunningJobId = null;
       if (keepAlivePort) keepAlivePort.disconnect();
@@ -2319,6 +2393,13 @@
     if (aspectRatio) {
       await selectNativeAspectRatio(aspectRatio);
       await new Promise(r => setTimeout(r, 300));
+    }
+
+    // GIF / animate mode: pick Gemini's real Format -> GIF option when visible in the composer
+    if (animatedMode) {
+      const gifFormatOk = await selectComposerMenuOption(/\bformat\b/i, 'GIF');
+      console.log(`[MythicFrame BEI] Native Format -> GIF selection: ${gifFormatOk ? 'OK' : 'control not shown'}`);
+      await new Promise(r => setTimeout(r, 250));
     }
 
     // 3. Select native model quality / thinking depth if requested (skip auto and default)
@@ -3410,6 +3491,12 @@
         chatName: extractActiveChatName(),
         composerReady: Boolean(getComposerElement())
       });
+      return true;
+    }
+
+    if (request.action === 'CAPTURE_DOM_SNAPSHOT') {
+      const snapshot = captureGeminiDomSnapshot((request.data && request.data.reason) || 'manual');
+      sendResponse({ success: Boolean(snapshot), snapshot });
       return true;
     }
 

@@ -3560,6 +3560,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "GENERATION_FAILED") {
     const { jobId, isRateLimited, limitKind, limitText } = message.data;
     let error = message.data.error;
+    // Lightweight one-shot DOM snapshot on failure so selector bugs can be fixed from logs/dom without guessing.
+    if (sender && sender.tab && sender.tab.id && (sender.tab.url || '').includes('gemini.google.com')) {
+      const failTabId = sender.tab.id;
+      const failReason = isRateLimited ? 'rate_limit' : (message.data.reason || 'failed');
+      try {
+        chrome.tabs.sendMessage(failTabId, { action: 'CAPTURE_DOM_SNAPSHOT', data: { reason: failReason } }, (r) => {
+          if (chrome.runtime.lastError || !r || !r.snapshot) return;
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'DOM_SNAPSHOT', data: { jobId, reason: failReason, snapshot: r.snapshot } }));
+          }
+        });
+      } catch (e) {}
+    }
     const rateLimited = Boolean(isRateLimited || /quota|limit reached|limit resets|rate limit/i.test(error || ''));
     const job = finishJob(jobId, rateLimited ? 'rate_limited' : 'failed', error);
 

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.8.9] — 2026-12-20
+
+### Fixed (chat switches to an old chat mid-prompt)
+- The Aspect ratio and model pickers searched the whole page and could click a sidebar chat whose title contained "Aspect Ratio" or "model", which opened that old chat after the reference upload. Both now search only the input box and skip sidebar links.
+- The input box is now found by walking up from the text field until the next parent would include chat history or the sidebar, so it covers the attachment strip and the Aspect ratio / Format / Resolution row. The 1.8.8 box was too narrow and counted attached references as 0/1.
+
 ## [1.8.8] — 2026-12-20
 
 ### Fixed (new chat lands in an old chat / reference lost)

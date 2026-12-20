@@ -807,6 +807,23 @@ export class BEIBridgeServer {
           return;
         }
 
+        if (req.method === 'POST' && url.pathname === '/api/bei/dom-snapshot') {
+          let body = '';
+          req.on('data', chunk => { if (body.length < 512 * 1024) body += chunk; });
+          req.on('end', () => {
+            try {
+              const data = JSON.parse(body || '{}');
+              const file = this.saveDomSnapshot(data.reason || 'manual', data.jobId, data.snapshot || data);
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ success: true, file }));
+            } catch (e: any) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ success: false, error: e?.message || 'Invalid snapshot' }));
+            }
+          });
+          return;
+        }
+
         if (req.method === 'POST' && url.pathname === '/api/bei/reset-session') {
           this.handleResetSessionRequest(req, res);
           return;
@@ -940,6 +957,22 @@ export class BEIBridgeServer {
     });
   }
 
+  private saveDomSnapshot(reason: string, jobId: string | undefined, snapshot: any): string {
+    const domDir = path.join(LOCAL_LOG_DIR, 'dom');
+    if (!fs.existsSync(domDir)) fs.mkdirSync(domDir, { recursive: true });
+    const safeReason = String(reason || 'manual').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32);
+    const safeJob = jobId ? `_${String(jobId).replace(/[^a-zA-Z0-9_-]+/g, '').slice(0, 20)}` : '';
+    const fileName = `gemini_${safeReason}${safeJob}_${Date.now()}.json`;
+    fs.writeFileSync(path.join(domDir, fileName), JSON.stringify(snapshot, null, 2), 'utf8');
+    // Keep only the latest 40 snapshots so logs/dom stays small.
+    const files = fs.readdirSync(domDir).filter(f => f.endsWith('.json')).sort();
+    while (files.length > 40) {
+      const old = files.shift();
+      if (old) { try { fs.unlinkSync(path.join(domDir, old)); } catch {} }
+    }
+    return path.join('logs', 'dom', fileName);
+  }
+
   public async stop(): Promise<void> {
     if (this.extensionSocket) {
       try {
@@ -977,6 +1010,13 @@ export class BEIBridgeServer {
       // pendingJobIds lets the extension drop queued/running jobs the server already gave up on
       // (e.g. after a missed cancel or a server restart), so stale prompts are never sent later.
       ws.send(JSON.stringify({ type: 'pong', timestamp: Date.now(), pendingJobIds: Array.from(this.pendingJobs.keys()) }));
+      return;
+    }
+
+    if (type === 'DOM_SNAPSHOT') {
+      if (data && data.snapshot) {
+        this.saveDomSnapshot(data.reason || 'failed', data.jobId, data.snapshot);
+      }
       return;
     }
 

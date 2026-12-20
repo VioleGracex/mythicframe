@@ -41,4 +41,15 @@ This document defines mandatory operational guardrails for AI coding assistants 
 * **Active Chat Tracking**:
   - Always report the active chat name (`chatName`) and active account (`email`, `tier`) returned in the generation metadata.
 
+## 6. Version Bumping & Server Launch Rules
+* **Always Bump Version After Fixes & Updates (Single-Digit Rollover)**:
+  - After any fix or update to the extension, server, or MCP code, increment the version in sync across all three files:
+    - `bei-extension/manifest.json`
+    - `package.json`
+    - `mcp-server/package.json`
+  - Rollover rule: `MINOR` and `PATCH` max out at `9` (never `.10`, `.11`, `.12`): `1.8.9` → `1.9.0`, `1.9.9` → `2.0.0`. Only `MAJOR` may exceed `9` (`10.0.0`).
+* **Never Launch MythicFrame Inside the AI's Built-in Terminal**:
+  - Do NOT run `server.ts` as an AI background daemon (`IsDaemon: true`) because closing the AI client kills the server. Tell the user to launch or restart it externally via `run.bat`, the BEI popup launcher, or `mythic_launch_server` / `/api/bei/server/restart`.
+
+
 

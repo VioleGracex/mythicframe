@@ -34,7 +34,7 @@
           <span class="btn-icon">⚡</span>
           <span>Open BEI Bridge Health (58925)</span>
         </button>
-        <div style="display: flex; gap: 6px;">
+        <div id="serverControlsRow" style="display: none; gap: 6px;">
           <button id="restartServerBtn" class="btn btn-secondary" style="flex: 1;" title="Restart the MythicFrame server (asks first if jobs are running)">
             <span class="btn-icon">&#x21bb;</span>
             <span>Restart Server</span>
@@ -47,6 +47,10 @@
         <button id="openBeiFolderBtn" class="btn btn-secondary" title="Open the local outputs/bei folder in File Explorer">
           <span class="btn-icon">📂</span>
           <span>Open BEI Downloads Folder</span>
+        </button>
+        <button id="captureUiBtn" class="btn btn-secondary" title="Save redacted DOM/button snapshot of active Gemini tab to logs/dom">
+          <span class="btn-icon">🔍</span>
+          <span>Capture Gemini UI</span>
         </button>
       </div>
       <div id="launcherFeedback" class="setting-hint" style="margin-top: 8px; display: none;"></div>
