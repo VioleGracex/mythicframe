@@ -2266,7 +2266,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             transparentBackground: { type: "boolean", description: "Isolate the subject on flat white for background removal" },
             cleanBackground: { type: "boolean", description: "Alias for transparentBackground" },
             chatSessionMode: { type: "string", enum: ["same_chat", "temporary_chat", "new_chat"], description: "You decide per job. 'same_chat': next variation of the same character/scene, reuses the thread (default). 'new_chat': a different subject, after a refusal, a stale result, or when the reported Chat ID is not the one you expect. References are always uploaded and confirmed in the chat the prompt is sent in; if the tab leaves that chat before send, the job fails without sending (no quota used)." },
-            resolution: { type: "string", description: "Optional. Value to pick in Gemini's Resolution menu (as shown there, e.g. '2K'). Checked before send." },
+            resolution: { type: "string", description: "Optional. Images only (not supported for GIF/animate). Value to pick in Gemini's Resolution menu (e.g. '1K' or '2K'). Checked before send." },
             format: { type: "string", description: "Optional. Value to pick in Gemini's Format menu (as shown there). Checked before send." },
             projectId: { type: "string", description: "Short label for the project or subject, e.g. 'harpy-sniper'. Keep it the same while iterating on one subject; use a new one for unrelated work, which always starts a new chat. Default: the caller's project folder name." },
             dispatchMode: { type: "string", enum: ["single", "multi"], description: "'multi' spreads batch work across idle accounts; default 'single'" },

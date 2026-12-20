@@ -452,19 +452,64 @@ document.addEventListener('DOMContentLoaded', () => {
         tab = all[0];
       }
       if (!tab || !tab.id) { show('No open Gemini tab found.', true); return; }
-      const resp = await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Capture timed out')), 4000);
-        chrome.tabs.sendMessage(tab.id, { action: 'CAPTURE_DOM_SNAPSHOT', data: { reason: 'manual' } }, (r) => {
-          clearTimeout(timer);
-          if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
-          else resolve(r);
+      let snapshot = null;
+      try {
+        const resp = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('Capture timed out')), 4000);
+          chrome.tabs.sendMessage(tab.id, { action: 'CAPTURE_DOM_SNAPSHOT', data: { reason: 'manual' } }, (r) => {
+            clearTimeout(timer);
+            if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+            else resolve(r);
+          });
         });
-      });
-      if (!resp || !resp.success || !resp.snapshot) { show('Could not capture Gemini UI (reload the Gemini tab).', true); return; }
+        if (resp && resp.success && resp.snapshot) snapshot = resp.snapshot;
+      } catch (e) {}
+      // Fallback: run directly in the tab so capture works even if the Gemini tab wasn't refreshed after extension reload.
+      if (!snapshot && chrome.scripting && chrome.scripting.executeScript) {
+        const results = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: () => {
+            const red = (s) => String(s || '').replace(/[\w.-]+@[\w.-]+\.\w+/g, '[EMAIL]').trim().slice(0, 120);
+            const info = (el) => !el ? null : ({
+              tag: el.tagName.toLowerCase(),
+              id: el.id || undefined,
+              cls: typeof el.className === 'string' ? el.className.trim().slice(0, 120) : undefined,
+              role: el.getAttribute('role') || undefined,
+              testId: el.getAttribute('data-test-id') || el.getAttribute('data-testid') || undefined,
+              aria: red(el.getAttribute('aria-label')) || undefined,
+              tooltip: red(el.getAttribute('mattooltip') || el.getAttribute('title')) || undefined,
+              href: el.getAttribute('href') ? (el.getAttribute('href').match(/\/app\/[a-zA-Z0-9_-]+/) ? '/app/[CHAT_ID]' : el.getAttribute('href')) : undefined,
+              text: red(el.textContent) || undefined,
+              icon: el.querySelector('mat-icon')?.getAttribute('fonticon') || el.querySelector('mat-icon')?.getAttribute('data-mat-icon-name') || red(el.querySelector('mat-icon')?.textContent) || undefined
+            });
+            const composer = document.querySelector("rich-textarea div[contenteditable='true'], div[contenteditable='true'][role='textbox'], rich-textarea");
+            const chain = [];
+            for (let n = composer, i = 0; n && i < 8; n = n.parentElement, i++) chain.push(info(n));
+            const root = composer?.closest('.bottom-container, input-container, input-area-v2, .input-area, .chat-input-container, form') || document.body;
+            const lastResp = Array.from(document.querySelectorAll('model-response')).at(-1);
+            const navLink = document.querySelector('nav a[href*="/app/"], [role="navigation"] a[href*="/app/"], bard-sidenav a[href*="/app/"]');
+            return {
+              reason: 'manual_fallback',
+              capturedAt: new Date().toISOString(),
+              url: window.location.pathname.replace(/\/app\/[a-zA-Z0-9_-]+/, '/app/[CHAT_ID]'),
+              viewport: { w: window.innerWidth, h: window.innerHeight },
+              composerChain: chain,
+              composerRoot: info(root),
+              composerButtons: Array.from(root.querySelectorAll('button, [role="button"], mat-chip, mat-chip-row, input[type="file"]')).map(info),
+              overlayItems: Array.from(document.querySelectorAll('.cdk-overlay-container [role="menuitem"], .cdk-overlay-container [role="option"], .cdk-overlay-container [role="menuitemradio"], .cdk-overlay-container button')).map(info),
+              respCustomTags: lastResp ? Array.from(new Set(Array.from(lastResp.querySelectorAll('*')).map(e => e.tagName.toLowerCase()).filter(t => t.includes('-')))).slice(0, 25) : [],
+              respMedia: lastResp ? Array.from(lastResp.querySelectorAll('img, video, canvas, source, generated-video, button, [class*="gif" i], [class*="video" i]')).slice(0, 30).map(info) : [],
+              sidebarSample: navLink ? { link: info(navLink), parent: info(navLink.parentElement), nav: info(navLink.closest('nav, [role="navigation"], bard-sidenav, mat-sidenav')) } : null
+            };
+          }
+        });
+        snapshot = results && results[0] && results[0].result ? results[0].result : null;
+      }
+      if (!snapshot) { show('Could not capture Gemini UI (reload the Gemini tab).', true); return; }
       try {
         const save = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/dom-snapshot`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ reason: 'manual', snapshot: resp.snapshot }),
+          body: JSON.stringify({ reason: 'manual', snapshot }),
           signal: AbortSignal.timeout(3000)
         });
         if (save.ok) {
@@ -475,7 +520,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       } catch (e) {}
       // Bridge offline fallback: download snapshot JSON directly.
-      const blob = new Blob([JSON.stringify(resp.snapshot, null, 2)], { type: 'application/json' });
+      const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
       const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `gemini_dom_${Date.now()}.json` });
       a.click();
       show('Bridge offline; downloaded UI snapshot JSON.');

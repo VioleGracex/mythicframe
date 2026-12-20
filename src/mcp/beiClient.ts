@@ -57,7 +57,7 @@ export interface BEIGenerateOptions {
   quality?: 'standard' | 'high' | 'ultra_original';
   dispatchMode?: 'single' | 'multi';
   chatSessionMode?: 'same_chat' | 'temporary_chat' | 'new_chat';
-  /** Value to pick in Gemini's Resolution / Format composer menus; checked before send. */
+  /** Value to pick in Gemini's Resolution ('1K'/'2K', images only — not GIF/animate) / Format composer menus; checked before send. */
   resolution?: string;
   format?: string;
   /** gif/animate with no `images`: reuse the last references of the same project (default true). */

@@ -928,7 +928,9 @@
   const pageJobExtras = new Map(); // jobId -> { resolution, format }
 
   function controlLabel(el) {
-    return [el.getAttribute('aria-label'), el.getAttribute('mattooltip'), el.getAttribute('data-tooltip'), el.getAttribute('title'), el.textContent]
+    const icon = el.querySelector('mat-icon');
+    const iconName = icon ? (icon.getAttribute('fonticon') || icon.getAttribute('data-mat-icon-name') || icon.textContent || '') : '';
+    return [el.getAttribute('aria-label'), el.getAttribute('mattooltip'), el.getAttribute('data-tooltip'), el.getAttribute('title'), el.textContent, iconName]
       .filter(Boolean).join(' | ').replace(/\s+/g, ' ').trim();
   }
 
@@ -941,6 +943,9 @@
   }
 
   async function selectComposerMenuOption(re, target) {
+    const c = getComposerElement();
+    if (c) { try { c.focus(); c.click(); } catch (e) {} }
+    await new Promise(r => setTimeout(r, 150));
     const btn = findComposerControl(re);
     if (!btn || !target) return false;
     const want = String(target).trim().toLowerCase();
@@ -1004,6 +1009,11 @@
       add('same_chat', !refChatPath || window.location.pathname === refChatPath, refChatPath, window.location.pathname);
     }
     const c = getComposerElement();
+    if (c) {
+      // Gemini hides the Aspect ratio / Format / Resolution toolbar unless the text field is focused.
+      try { c.focus(); } catch (e) {}
+      await new Promise(r => setTimeout(r, 150));
+    }
     const text = normalizeTurnText(c ? (c.innerText || c.value || c.textContent || '') : '');
     add('prompt_text', Boolean(text) && text.includes(normalizeTurnText(promptToSend).slice(0, 60)), 'prompt', text ? `${text.length} chars` : 'empty');
     add('create_image_tag', isCreateImageTagActive(), 'on', isCreateImageTagActive() ? 'on' : 'off');
@@ -1018,7 +1028,7 @@
       if (!want) { add(name, null, 'not requested', readComposerSetting(kind)); continue; }
       const matches = (v) => v != null && String(v).toLowerCase().replace(/\s/g, '').includes(String(want).toLowerCase().replace(/\s/g, ''));
       let seen = readComposerSetting(kind);
-      if (seen != null && !matches(seen)) {
+      if (seen == null || !matches(seen)) {
         try { await apply(); } catch (e) {}
         await new Promise(r => setTimeout(r, 300));
         seen = readComposerSetting(kind);
@@ -2384,36 +2394,45 @@
       }
     }
 
-    // 2. NOW activate native "Create image" tool mode and select native aspect ratio AFTER upload
+    // 2. Activate native "Create image" tool mode
     reportProgress(jobId, 'create_image_mode', `Activating native "Create image" tool mode (AR: ${aspectRatio || '1:1'})...`);
     await ensureCreateImageMode(jobId, aspectRatio || '1:1');
-    await new Promise(r => setTimeout(r, 500));
+    await new Promise(r => setTimeout(r, 400));
 
-    // Re-verify aspect ratio explicitly
+    // 3. Inject prompt text and FOCUS the composer FIRST — Gemini hides the Aspect ratio / Format / Resolution
+    // toolbar unless the text field is focused.
+    composer = getComposerElement() || composer;
+    if (abortIfSwitchedChat('before_prompt_text')) return;
+    reportProgress(jobId, 'submitting_prompt', 'Injecting prompt directive into composer...');
+    setComposerText(composer, promptToSend);
+    try { composer.focus(); composer.click(); } catch (e) {}
+    await new Promise(r => setTimeout(r, 450));
+    if (abortIfSwitchedChat('after_prompt_text')) return;
+
+    // 4. NOW select Aspect ratio, Format -> GIF (for gif/animate mode), and model quality while composer is focused
     if (aspectRatio) {
       await selectNativeAspectRatio(aspectRatio);
       await new Promise(r => setTimeout(r, 300));
     }
-
-    // GIF / animate mode: pick Gemini's real Format -> GIF option when visible in the composer
-    if (animatedMode) {
-      const gifFormatOk = await selectComposerMenuOption(/\bformat\b/i, 'GIF');
-      console.log(`[MythicFrame BEI] Native Format -> GIF selection: ${gifFormatOk ? 'OK' : 'control not shown'}`);
+    const jobExtras = pageJobExtras.get(jobId) || {};
+    if (animatedMode || (jobExtras.format && String(jobExtras.format).trim())) {
+      const targetFormat = animatedMode ? 'GIF' : String(jobExtras.format).trim();
+      const formatOk = await selectComposerMenuOption(/\bformat\b/i, targetFormat);
+      console.log(`[MythicFrame BEI] Native Format -> ${targetFormat} selection: ${formatOk ? 'OK' : 'control not shown'}`);
+      reportProgress(jobId, 'format_selected', `Format -> ${targetFormat}: ${formatOk ? 'OK' : 'control not shown'}`);
       await new Promise(r => setTimeout(r, 250));
     }
-
-    // 3. Select native model quality / thinking depth if requested (skip auto and default)
+    if (!animatedMode && jobExtras.resolution && String(jobExtras.resolution).trim()) {
+      const targetRes = String(jobExtras.resolution).trim();
+      const resOk = await selectComposerMenuOption(/resolution|high_quality|\b[12]k\b/i, targetRes);
+      console.log(`[MythicFrame BEI] Native Resolution -> ${targetRes} selection: ${resOk ? 'OK' : 'control not shown'}`);
+      reportProgress(jobId, 'resolution_selected', `Resolution -> ${targetRes}: ${resOk ? 'OK' : 'control not shown'}`);
+      await new Promise(r => setTimeout(r, 250));
+    }
     if (modelQuality && modelQuality !== 'default' && modelQuality !== 'auto') {
       await selectNativeModelQuality(modelQuality);
       await new Promise(r => setTimeout(r, 350));
     }
-
-    // 4. Inject prompt text into the fresh composer
-    if (abortIfSwitchedChat('before_prompt_text')) return;
-    reportProgress(jobId, 'submitting_prompt', 'Injecting prompt directive into composer...');
-    setComposerText(composer, promptToSend);
-    await new Promise(r => setTimeout(r, 450));
-    if (abortIfSwitchedChat('after_prompt_text')) return;
 
     let refChatPath = null;
     // 4b. Reference gate: the character reference must be attached in THIS chat before sending.
@@ -2566,7 +2585,7 @@
     // PRE-SEND CHECKLIST: references, same chat, prompt text, Create image tag, aspect ratio, resolution, format, model.
     {
       const extras = pageJobExtras.get(jobId) || {};
-      const check = await runPreSendChecklist({ images, refChatPath: jobChatPath, promptToSend, aspectRatio, modelQuality, resolution: extras.resolution, format: extras.format, newChat: chatSessionMode === 'new_chat' });
+      const check = await runPreSendChecklist({ images, refChatPath: jobChatPath, promptToSend, aspectRatio, modelQuality, resolution: animatedMode ? null : extras.resolution, format: extras.format || (animatedMode ? 'GIF' : null), newChat: chatSessionMode === 'new_chat' });
       console.log(`[MythicFrame BEI] Pre-send checklist: ${check.summary}`);
       reportProgress(jobId, check.ok ? 'presend_checklist_ok' : 'presend_checklist_failed', `Pre-send checklist: ${check.summary}`);
       if (!check.ok) {
