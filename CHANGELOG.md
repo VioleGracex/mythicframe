@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.8.8] — 2026-12-20
+
+### Fixed (new chat lands in an old chat / reference lost)
+- A job's chat is now fixed before clearing and uploading. Before, the "upload chat" was recorded after the upload, so a switch to another thread during upload passed the same-chat check. `new_chat` jobs must be on a bare `/app` before upload and still on a clean `/app` with no messages at send (`new_chat_clean` in the checklist), else they fail without sending (`not_new_chat`).
+- The same job no longer runs twice in one tab: the duplicate guard only worked after send, so message and executeScript dispatches uploaded and sent in parallel.
+- A dropped or cancelled job stops even during upload; before, it kept running, sent its prompt and blocked the next job.
+- Reload recovery keeps the chat mode decided at dispatch (a forced `new_chat` no longer falls back to `same_chat`).
+- The composer clean-up and the reference count only look inside the input box (no more sidebar/chat-history clicks, no bogus counts like 22/1).
+- The stall watchdog no longer reloads a tab after the prompt is sent (it killed GIF jobs mid-generation).
+- Every progress step now ends with the tab's chat path, and a navigation trace (`NAV_TRACE` in the audit log) records every chat change during a job: old and new path, last click (user or script, element) and call stack.
+- GIF "text instead of an image" failures include what the reply's DOM held, to fix the GIF selector from one run.
+
+### Added
+- Popup: Restart Server and Stop Server buttons (ask before cancelling running jobs).
+- MCP `mythic_restart_server` (`action: restart|stop`): refused while jobs run unless `allResultsBugged: true`.
+- Bridge `POST /api/bei/server/restart` and `/api/bei/server/stop` (409 while jobs run unless `force: true`).
+
+## [1.8.7] — 2026-12-20
+
+### Fixed
+- GIF/animate jobs sent without `images` now reuse the last references of the same project (remembered for 12 hours) instead of drawing a different character. `mode: 'animate'` with no reference at all is refused. Opt out with `reuseReferences: false`. Results show `References sent: N` and which ones were reused.
+
 ## [1.8.6] — 2026-12-20
 
 ### Added

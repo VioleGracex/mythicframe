@@ -60,6 +60,8 @@ export interface BEIGenerateOptions {
   /** Value to pick in Gemini's Resolution / Format composer menus; checked before send. */
   resolution?: string;
   format?: string;
+  /** gif/animate with no `images`: reuse the last references of the same project (default true). */
+  reuseReferences?: boolean;
   /** Generation mode: 'image' (default) or 'gif'/'animate' (animated output kept as raw bytes). Restyle/design/visualize are prompt presets. */
   mode?: 'image' | 'gif' | 'animate' | 'restyle' | 'design' | 'visualize';
   /** Project the job belongs to. A tab switching to a different project always starts a new chat. */
@@ -294,6 +296,39 @@ export async function checkMythicStatus(): Promise<MythicEngineStatus> {
 /**
  * Auto-launches MythicFrame web/bridge server if not already running.
  */
+/**
+ * Restart or stop the MythicFrame server. Refused while jobs are running, unless allResultsBugged
+ * (every recent result came back wrong, so the running jobs are not worth keeping).
+ */
+export async function controlMythicServer(action: 'restart' | 'stop', allResultsBugged = false, reason = ''): Promise<{ success: boolean; message: string }> {
+  const before = await checkMythicStatus();
+  if (!before.serverRunning) {
+    if (action === 'stop') return { success: true, message: 'MythicFrame server is already stopped.' };
+    return launchMythicServer();
+  }
+  let res: { status: number; body: string };
+  try {
+    res = await postJson(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/server/${action}`, { force: allResultsBugged === true, reason: reason || (allResultsBugged ? 'all results bugged' : 'requested by AI') }, BRIDGE_CALL_TIMEOUT_MS);
+  } catch (e: any) {
+    return { success: false, message: `Could not reach the server to ${action} it: ${e?.message || e}` };
+  }
+  let body: any = {};
+  try { body = JSON.parse(res.body || '{}'); } catch {}
+  if (res.status === 409) {
+    return { success: false, message: `Not ${action === 'restart' ? 'restarting' : 'stopping'}: ${body.error || 'jobs are still running'} Pending: ${(body.pendingJobs || []).join(', ')}` };
+  }
+  if (res.status !== 200 || !body.success) return { success: false, message: `Server refused to ${action}: HTTP ${res.status} ${res.body.slice(0, 200)}` };
+  if (action === 'stop') return { success: true, message: `MythicFrame server stopped${body.cancelledJobs?.length ? ` (cancelled ${body.cancelledJobs.length} job(s))` : ''}.` };
+  await new Promise(r => setTimeout(r, 1500));
+  const start = Date.now();
+  while (Date.now() - start < 45000) {
+    await new Promise(r => setTimeout(r, 1000));
+    const st = await checkMythicStatus();
+    if (st.serverRunning) return { success: true, message: `MythicFrame server restarted (${st.summary})${body.cancelledJobs?.length ? `; cancelled ${body.cancelledJobs.length} job(s)` : ''}.` };
+  }
+  return { success: false, message: 'Server stopped but did not come back within 45s. Run mythic_launch_server.' };
+}
+
 export async function launchMythicServer(): Promise<{ success: boolean; message: string }> {
   const current = await checkMythicStatus();
   if (current.serverRunning) {
@@ -527,6 +562,28 @@ export async function getMythicSettings(): Promise<any> {
 }
 
 /** Local paths -> data URIs. A path that doesn't exist is an error, not a silently dropped image. */
+/**
+ * Last reference images per project, so a GIF/animate job whose caller forgot `images`
+ * still gets the character reference (a prompt sent without it draws a different character).
+ */
+const LAST_REFS_FILE = path.join(os.tmpdir(), 'mythicframe_last_refs.json');
+const LAST_REFS_TTL_MS = 12 * 60 * 60 * 1000;
+function readLastRefs(): Record<string, { images: string[]; at: number }> {
+  try { return JSON.parse(fs.readFileSync(LAST_REFS_FILE, 'utf8')) || {}; } catch { return {}; }
+}
+function rememberRefs(projectId: string, images: string[]) {
+  const paths = images.filter((i) => typeof i === 'string' && !i.startsWith('data:'));
+  if (!paths.length) return;
+  const all = readLastRefs();
+  all[projectId] = { images: paths, at: Date.now() };
+  try { fs.writeFileSync(LAST_REFS_FILE, JSON.stringify(all)); } catch {}
+}
+function recallRefs(projectId: string): string[] {
+  const e = readLastRefs()[projectId];
+  if (!e || Date.now() - e.at > LAST_REFS_TTL_MS) return [];
+  return e.images.filter((p) => fs.existsSync(p));
+}
+
 function loadImagesAsDataUris(images: string[]): string[] {
   return (images || []).map((img) => {
     if (typeof img !== 'string' || !img) throw new Error('Image entries must be file paths or data URIs.');
@@ -591,7 +648,23 @@ export async function generateWithBEI(options: BEIGenerateOptions): Promise<BEIG
     }
   } catch {}
 
-  const processedImages = loadImagesAsDataUris(images);
+  let refImages = images || [];
+  let referencesReused: string[] | undefined;
+  const animated = mode === 'gif' || mode === 'animate';
+  const projKey = projectId || 'default';
+  if (refImages.length) {
+    rememberRefs(projKey, refImages);
+  } else if (animated && options.reuseReferences !== false) {
+    const prev = recallRefs(projKey);
+    if (prev.length) {
+      refImages = prev;
+      referencesReused = prev;
+      console.error(`[MythicFrame MCP] ${mode} job had no references; reusing the last ones for project '${projKey}': ${prev.join(', ')}`);
+    } else if (mode === 'animate') {
+      throw new Error("mode 'animate' needs a reference image in `images` (the character to animate). None given and none remembered for this project.");
+    }
+  }
+  const processedImages = loadImagesAsDataUris(refImages);
 
   const payload = {
     prompt,
@@ -672,7 +745,7 @@ export async function generateWithBEI(options: BEIGenerateOptions): Promise<BEIG
     filePath,
     imageBase64: result.image,
     jobId: result.jobId,
-    metadata: result.metadata
+    metadata: { ...(result.metadata || {}), referencesSent: refImages.length, referencesReused }
   };
 }
 

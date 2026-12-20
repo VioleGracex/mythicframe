@@ -106,7 +106,25 @@ function offloadBase64Image(dataUrl: string, assetId: string, suffix: string = "
   }
 }
 
+/** After a restart from the extension/MCP, wait until the old process has released its ports. */
+async function waitForPortsFree(ports: number[], timeoutMs = 20000) {
+  const net = await import("net");
+  const free = (port: number) => new Promise<boolean>((resolve) => {
+    const srv = net.createServer();
+    srv.once("error", () => resolve(false));
+    srv.once("listening", () => srv.close(() => resolve(true)));
+    srv.listen(port, "127.0.0.1");
+  });
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const results = await Promise.all(ports.map(free));
+    if (results.every(Boolean)) return;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
 async function startServer() {
+  if (process.env.MYTHIC_WAIT_FOR_PORTS === "1") await waitForPortsFree([parseInt(process.env.PORT || "3488", 10), 58925]);
   // Auto-sync MCP build if needed
   syncMcpBuild();
 

@@ -1208,6 +1208,7 @@ import path2 from "path";
 // src/mcp/beiClient.ts
 import fs from "fs";
 import path from "path";
+import os from "os";
 import { spawn } from "child_process";
 import http from "http";
 var BRIDGE_PORT = Number(process.env.BEI_PORT) || 58925;
@@ -1359,6 +1360,37 @@ async function checkMythicStatus() {
     availableEngines,
     summary: statusParts.join(" | ")
   };
+}
+async function controlMythicServer(action, allResultsBugged = false, reason = "") {
+  const before = await checkMythicStatus();
+  if (!before.serverRunning) {
+    if (action === "stop") return { success: true, message: "MythicFrame server is already stopped." };
+    return launchMythicServer();
+  }
+  let res;
+  try {
+    res = await postJson(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/server/${action}`, { force: allResultsBugged === true, reason: reason || (allResultsBugged ? "all results bugged" : "requested by AI") }, BRIDGE_CALL_TIMEOUT_MS);
+  } catch (e) {
+    return { success: false, message: `Could not reach the server to ${action} it: ${e?.message || e}` };
+  }
+  let body = {};
+  try {
+    body = JSON.parse(res.body || "{}");
+  } catch {
+  }
+  if (res.status === 409) {
+    return { success: false, message: `Not ${action === "restart" ? "restarting" : "stopping"}: ${body.error || "jobs are still running"} Pending: ${(body.pendingJobs || []).join(", ")}` };
+  }
+  if (res.status !== 200 || !body.success) return { success: false, message: `Server refused to ${action}: HTTP ${res.status} ${res.body.slice(0, 200)}` };
+  if (action === "stop") return { success: true, message: `MythicFrame server stopped${body.cancelledJobs?.length ? ` (cancelled ${body.cancelledJobs.length} job(s))` : ""}.` };
+  await new Promise((r) => setTimeout(r, 1500));
+  const start = Date.now();
+  while (Date.now() - start < 45e3) {
+    await new Promise((r) => setTimeout(r, 1e3));
+    const st = await checkMythicStatus();
+    if (st.serverRunning) return { success: true, message: `MythicFrame server restarted (${st.summary})${body.cancelledJobs?.length ? `; cancelled ${body.cancelledJobs.length} job(s)` : ""}.` };
+  }
+  return { success: false, message: "Server stopped but did not come back within 45s. Run mythic_launch_server." };
 }
 async function launchMythicServer() {
   const current = await checkMythicStatus();
@@ -1550,6 +1582,30 @@ async function getMythicSettings() {
     };
   }
 }
+var LAST_REFS_FILE = path.join(os.tmpdir(), "mythicframe_last_refs.json");
+var LAST_REFS_TTL_MS = 12 * 60 * 60 * 1e3;
+function readLastRefs() {
+  try {
+    return JSON.parse(fs.readFileSync(LAST_REFS_FILE, "utf8")) || {};
+  } catch {
+    return {};
+  }
+}
+function rememberRefs(projectId, images) {
+  const paths = images.filter((i) => typeof i === "string" && !i.startsWith("data:"));
+  if (!paths.length) return;
+  const all = readLastRefs();
+  all[projectId] = { images: paths, at: Date.now() };
+  try {
+    fs.writeFileSync(LAST_REFS_FILE, JSON.stringify(all));
+  } catch {
+  }
+}
+function recallRefs(projectId) {
+  const e = readLastRefs()[projectId];
+  if (!e || Date.now() - e.at > LAST_REFS_TTL_MS) return [];
+  return e.images.filter((p) => fs.existsSync(p));
+}
 function loadImagesAsDataUris(images) {
   return (images || []).map((img) => {
     if (typeof img !== "string" || !img) throw new Error("Image entries must be file paths or data URIs.");
@@ -1605,7 +1661,23 @@ async function generateWithBEI(options) {
     }
   } catch {
   }
-  const processedImages = loadImagesAsDataUris(images);
+  let refImages = images || [];
+  let referencesReused;
+  const animated = mode === "gif" || mode === "animate";
+  const projKey = projectId || "default";
+  if (refImages.length) {
+    rememberRefs(projKey, refImages);
+  } else if (animated && options.reuseReferences !== false) {
+    const prev = recallRefs(projKey);
+    if (prev.length) {
+      refImages = prev;
+      referencesReused = prev;
+      console.error(`[MythicFrame MCP] ${mode} job had no references; reusing the last ones for project '${projKey}': ${prev.join(", ")}`);
+    } else if (mode === "animate") {
+      throw new Error("mode 'animate' needs a reference image in `images` (the character to animate). None given and none remembered for this project.");
+    }
+  }
+  const processedImages = loadImagesAsDataUris(refImages);
   const payload = {
     prompt,
     fullPrompt: prompt,
@@ -1675,7 +1747,7 @@ async function generateWithBEI(options) {
     filePath,
     imageBase64: result.image,
     jobId: result.jobId,
-    metadata: result.metadata
+    metadata: { ...result.metadata || {}, referencesSent: refImages.length, referencesReused }
   };
 }
 async function queryBEIText(options) {
@@ -2111,6 +2183,15 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         inputSchema: { type: "object", properties: {}, required: [] }
       },
       {
+        name: "mythic_restart_server",
+        description: "Restarts or stops the MythicFrame server (web UI + BEI bridge), e.g. after code updates or when it misbehaves. Refused while generation jobs are running, unless allResultsBugged is true (every recent result was wrong, so running jobs are not worth keeping). Never use it just to retry one failed job.",
+        inputSchema: { type: "object", properties: {
+          action: { type: "string", enum: ["restart", "stop"], description: "Default 'restart'" },
+          allResultsBugged: { type: "boolean", description: "true only if every recent result was bugged; allows restarting while jobs are running (they are cancelled)" },
+          reason: { type: "string", description: "Short reason, logged" }
+        }, required: [] }
+      },
+      {
         name: "mythic_open_tab",
         description: "Opens or focuses a Google Gemini or ChatGPT tab in Chrome via BEI so the user can log in.",
         inputSchema: {
@@ -2404,6 +2485,7 @@ async function runBEIGeneration(args, prompt, wantTransparent, genMode) {
     `Job ID: ${beiRes.jobId}`,
     `Mode: ${genMode}`,
     meta.chatName ? `Active Chat: ${meta.chatName}` : "",
+    meta.referencesSent !== void 0 ? `References sent: ${meta.referencesSent}${meta.referencesReused ? ` (reused from the last job of this project: ${meta.referencesReused.join(", ")})` : ""}` : "",
     meta.chatId ? `Chat ID: ${meta.chatId}` : "",
     meta.email ? `Account: ${meta.email}${meta.tier ? ` (${meta.tier})` : ""}` : "",
     `Quality: ${args.quality || "ultra_original"}`,
@@ -2600,6 +2682,9 @@ ${status.recurringIssues.map((i) => `- ${i}`).join("\n")}
       return { content: [{ type: "text", text: responseText }] };
     } else if (name === "mythic_launch_server") {
       const res = await launchMythicServer();
+      return { content: [{ type: "text", text: res.message }], isError: !res.success };
+    } else if (name === "mythic_restart_server") {
+      const res = await controlMythicServer(args.action === "stop" ? "stop" : "restart", args.allResultsBugged === true, typeof args.reason === "string" ? args.reason : "");
       return { content: [{ type: "text", text: res.message }], isError: !res.success };
     } else if (name === "mythic_open_tab") {
       const res = await openBEITab(args.target || "gemini", args.accountSlot ?? 0);

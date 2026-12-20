@@ -37,6 +37,34 @@
     });
   }
 
+  // Navigation trace: who moves the tab to another chat during a job (Gemini router, a click, our code).
+  let lastClick = null;
+  document.addEventListener('click', (e) => {
+    try {
+      const el = e.target && e.target.closest ? (e.target.closest('a, button, [role="button"], [role="link"]') || e.target) : e.target;
+      lastClick = {
+        at: Date.now(), trusted: e.isTrusted,
+        tag: el && el.tagName, href: el && el.getAttribute && el.getAttribute('href'),
+        label: el && ((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('data-test-id'))) || (el.textContent || '').trim().slice(0, 60))
+      };
+    } catch (err) {}
+  }, true);
+  const traceNav = (kind, url) => {
+    try {
+      const to = new URL(String(url || location.href), location.href).pathname;
+      if (to === location.pathname) return;
+      const stack = (new Error().stack || '').split('\n').slice(2, 9).map(l => l.trim()).join(' <- ');
+      window.postMessage({ source: 'MYTHIC_BEI_PAGE', type: 'NAV_TRACE', kind, from: location.pathname, to, stack,
+        lastClick: lastClick && (Date.now() - lastClick.at < 5000) ? lastClick : null }, '*');
+    } catch (err) {}
+  };
+  const origPush = history.pushState, origReplace = history.replaceState;
+  history.pushState = function (st, t, url) { traceNav('pushState', url); return origPush.apply(this, arguments); };
+  history.replaceState = function (st, t, url) { traceNav('replaceState', url); return origReplace.apply(this, arguments); };
+  window.addEventListener('popstate', () => {
+    window.postMessage({ source: 'MYTHIC_BEI_PAGE', type: 'NAV_TRACE', kind: 'popstate', from: '(previous)', to: location.pathname, stack: '', lastClick }, '*');
+  });
+
   let suppressFilePicker = false;
   const origFileInputClick = HTMLInputElement.prototype.click;
   HTMLInputElement.prototype.click = function (...args) {

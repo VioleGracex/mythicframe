@@ -15,6 +15,7 @@
   // next to the new one, and both act on the same page (one clicked old sidebar chats). An orphaned copy
   // loses chrome.runtime.id: stop it from touching the page.
   let contextDead = false;
+  const cancelledInPage = new Set();
   const contextAlive = () => {
     if (contextDead) return false;
     try { if (chrome.runtime && chrome.runtime.id) return true; } catch (e) {}
@@ -24,7 +25,18 @@
     return false;
   };
   const contextWatch = setInterval(() => { if (!contextAlive()) clearInterval(contextWatch); }, 2000);
-  const navigateCleanChat = (prefix) => { if (contextAlive()) window.location.assign(`${prefix || ''}/app`); };
+  const navigateCleanChat = (prefix) => {
+    if (!contextAlive()) return;
+    try { chrome.runtime.sendMessage({ type: 'NAV_TRACE', data: { jobId: activeRunningJobId, kind: 'mythic_location_assign', from: window.location.pathname, to: `${prefix || ''}/app`, stack: (new Error().stack || '').split('\n').slice(1, 5).join(' <- ') } }); } catch (e) {}
+    window.location.assign(`${prefix || ''}/app`);
+  };
+  // Forward page navigation traces (page_hook.js, MAIN world) to the audit log while a job runs.
+  window.addEventListener('message', (e) => {
+    if (e.source !== window || !e.data || e.data.source !== 'MYTHIC_BEI_PAGE' || e.data.type !== 'NAV_TRACE') return;
+    if (!contextAlive()) return;
+    const d = e.data;
+    try { chrome.runtime.sendMessage({ type: 'NAV_TRACE', data: { jobId: activeRunningJobId || recoveringJobId || null, kind: d.kind, from: d.from, to: d.to, stack: d.stack, lastClick: d.lastClick } }); } catch (err) {}
+  });
 
   const protocol = globalThis.__MYTHIC_BEI__ || {
     extractGeminiAccountSlot: () => 0,
@@ -920,9 +932,12 @@
    * Settings (aspect ratio, resolution, format, model) are re-applied once when the page shows a
    * different value, and block only when the page still shows a different value.
    */
-  async function runPreSendChecklist({ images, refChatPath, promptToSend, aspectRatio, modelQuality, resolution, format }) {
+  async function runPreSendChecklist({ images, refChatPath, promptToSend, aspectRatio, modelQuality, resolution, format, newChat = false }) {
     const items = [];
     const add = (name, ok, expected, seen) => items.push({ name, ok, expected, seen });
+    // The chat must not change between the start of the job and send (with or without references).
+    add('same_chat_as_start', !refChatPath || window.location.pathname === refChatPath, refChatPath, window.location.pathname);
+    if (newChat) add('new_chat_clean', /^(\/u\/\d+)?\/app\/?$/.test(window.location.pathname) && document.querySelectorAll('user-query').length === 0, 'bare /app, no earlier messages', `${window.location.pathname}, ${document.querySelectorAll('user-query').length} messages`);
     const n = images ? images.length : 0;
     if (n > 0) {
       const found = countAttachedImages();
@@ -1087,9 +1102,14 @@
                text === 'close' || text === 'clear' || iconName === 'close' || iconName === 'clear';
       };
 
+      // Only buttons inside the input box: a document-wide "Remove/Delete/Dismiss" sweep could hit the
+      // sidebar or chat history.
+      const composerBox = getComposerBox();
+      const inBox = (el) => Boolean(composerBox && composerBox.contains(el) && !isInsideNavigationOrSidebar(el) && !el.closest('model-response, user-query'));
       const closeButtons = Array.from(document.querySelectorAll(
         "button[aria-label*='Remove' i], button[aria-label*='Clear' i], button[aria-label*='Delete' i], [aria-label*='remove attachment' i], [aria-label*='remove file' i], button.delete-button, button.close-button, [aria-label*='dismiss' i]"
       )).filter(btn => {
+        if (!inBox(btn)) return false;
         if (!isGenuineRemoveButton(btn)) return false;
         const chipText = (btn.closest('mat-chip, mat-chip-row, [class*="chip"]') || {}).textContent || '';
         // NEVER dismiss the "Create image" tool tag!
@@ -1112,7 +1132,7 @@
       // Also trigger ONLY genuine remove buttons inside attachment cards
       const chips = Array.from(document.querySelectorAll(
         "[data-test-id*='attachment'], [data-test-id*='file'], .attachment-card, [class*='uploader-preview'], [class*='file-preview']"
-      ));
+      )).filter(inBox);
       for (const chip of chips) {
         const chipContent = (chip.textContent || '').toLowerCase();
         if (chipContent.includes('create image')) continue;
@@ -1162,6 +1182,7 @@
   function reportProgress(jobId, step, detail) {
     if (!jobId) return;
     try {
+      detail = `${detail} [${window.location.pathname}]`;
       console.log(`[MythicFrame BEI Progress] [${step}] ${detail}`);
       chrome.runtime.sendMessage({
         type: 'GENERATION_PROGRESS',
@@ -1206,6 +1227,7 @@
       for (const dialog of dialogs) {
         const buttons = Array.from(dialog.querySelectorAll('button, [role="button"], a.button'));
         for (const btn of buttons) {
+          if (isInsideNavigationOrSidebar(btn)) continue;
           const text = (btn.textContent || '').trim().toLowerCase();
           const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
           if (
@@ -1224,7 +1246,7 @@
       // 2. Global search for any visible consent/agreement button
       const allButtons = Array.from(document.querySelectorAll('button, [role="button"]'));
       for (const btn of allButtons) {
-        if (btn.offsetParent === null) continue;
+        if (btn.offsetParent === null || isInsideNavigationOrSidebar(btn)) continue;
         const text = (btn.textContent || '').trim().toLowerCase();
         const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
         if (
@@ -1572,21 +1594,28 @@
     }
   }
 
-  function countAttachedImages() {
+  /** The input box only: never main, the sidebar or chat history (those made counts like 22/1). */
+  function getComposerBox() {
     const composer = getComposerElement();
-    const box = composer ? (composer.closest('.bottom-container, .input-area, .chat-input-container, form, main') || composer.parentElement || document.body) : document.body;
-    const chips = Array.from(box.querySelectorAll(
-      "[data-test-id*='attachment'], [data-test-id*='file'], mat-chip, mat-chip-row, .attachment-card, [class*='attachment'], [class*='uploader-preview'], [class*='file-preview'], [class*='image-preview'], [class*='thumbnail-wrapper'], [class*='media-preview'], [class*='preview-item'], xap-file-preview, xap-media-preview"
-    )).filter(c => !c.closest('header, nav, [role="navigation"]')).filter(c => {
-      const t = (c.textContent || '').toLowerCase();
-      return !t.includes('create image') && !t.includes('canvas') && !t.includes('deep research');
-    });
-    const imgs = Array.from(box.querySelectorAll('img')).filter(img => {
-      if (img.closest('header, nav, [role="navigation"], bard-user-menu, .gb_d, button[aria-label*="account" i]')) return false;
+    if (!composer) return null;
+    return composer.closest('input-area-v2, .input-area, .chat-input-container, .text-input-field, form') || composer.parentElement;
+  }
+
+  function countAttachedImages() {
+    const box = getComposerBox();
+    if (!box) return 0;
+    const sel = "[data-test-id*='attachment'], [data-test-id*='file'], mat-chip, mat-chip-row, .attachment-card, [class*='uploader-preview'], [class*='file-preview'], [class*='image-preview'], xap-file-preview, xap-media-preview";
+    const inHistory = (el) => el.closest('model-response, user-query, nav, [role="navigation"], header') || isInsideNavigationOrSidebar(el);
+    const chips = Array.from(box.querySelectorAll(sel))
+      .filter(c => !inHistory(c))
+      .filter(c => !(c.parentElement && c.parentElement.closest(sel))) // count the outer chip only, not its nested parts
+      .filter(c => { const t = (c.textContent || '').toLowerCase(); return !t.includes('create image') && !t.includes('canvas') && !t.includes('deep research'); });
+    const imgSrcs = new Set(Array.from(box.querySelectorAll('img')).filter(img => {
+      if (inHistory(img) || img.closest('bard-user-menu, .gb_d, button[aria-label*="account" i]')) return false;
       const src = img.src || '';
       return src.startsWith('blob:') || src.startsWith('data:') || src.includes('googleusercontent.com');
-    });
-    return Math.max(chips.length, imgs.length);
+    }).map(img => img.src));
+    return Math.max(chips.length, imgSrcs.size);
   }
 
   async function waitForAttachedImages(expected, timeoutMs) {
@@ -2071,8 +2100,14 @@
 
   async function executePrompt(jobId, prompt, timeoutSeconds = 150, images = [], quality = "ultra_original", aspectRatio = "1:1", modelQuality = "auto", retryCount = 0, chatSessionMode = "same_chat", mode = "image", prevOwnSnippet = "") {
     const animatedMode = mode === "gif" || mode === "animate";
+    if (cancelledInPage.has(jobId)) {
+      console.warn(`[MythicFrame BEI] Job ${jobId} was cancelled/dropped before starting.`);
+      return;
+    }
     // Deduplication guard: ignore redundant dispatches for the exact same active jobId
-    if (activeRunningJobId === jobId && (window.__MYTHIC_BEI_ACTIVE_INTERVAL__)) {
+    // Same job dispatched twice (message + executeScript fallback): ignore the copy at ANY stage.
+    // The old guard only worked after send (the interval exists only then), so two runs uploaded and sent in parallel.
+    if (activeRunningJobId === jobId && retryCount === 0) {
       console.log(`[MythicFrame BEI] Job ${jobId} is already in-flight on this tab. Ignoring duplicate dispatch.`);
       return;
     }
@@ -2117,6 +2152,7 @@
         return;
       }
       if (keepAlivePort) keepAlivePort.disconnect();
+      if (activeRunningJobId === jobId) activeRunningJobId = null;
       try {
         chrome.runtime.sendMessage({
           type: 'GENERATION_FAILED',
@@ -2203,10 +2239,47 @@
       return;
     }
 
+    // The chat this job works in, fixed BEFORE clearing/uploading. A switch to another thread during
+    // upload used to be recorded as the "upload chat", so the same-chat check passed on the wrong chat.
+    const jobChatPath = window.location.pathname;
+    const isBareApp = (p) => /^(\/u\/\d+)?\/app\/?$/.test(p);
+    if (chatSessionMode === 'new_chat' && !isBareApp(jobChatPath)) {
+      activeRunningJobId = null;
+      if (keepAlivePort) keepAlivePort.disconnect();
+      try { chrome.runtime.sendMessage({ type: 'GENERATION_FAILED', data: { jobId, error: `Not a new chat: new_chat requested but the tab is on ${jobChatPath} before upload. Not sending.`, reason: 'not_new_chat' } }); } catch (e) {}
+      return;
+    }
+
+    // Abort immediately without sending (zero quota used) if Gemini switched chats mid-setup or job was cancelled.
+    const abortIfSwitchedChat = (stage) => {
+      if (cancelledInPage.has(jobId)) {
+        clearComposer();
+        if (activeRunningJobId === jobId) activeRunningJobId = null;
+        if (keepAlivePort) keepAlivePort.disconnect();
+        return true;
+      }
+      const nowPath = window.location.pathname;
+      const driftedFromStart = jobChatPath && nowPath !== jobChatPath;
+      const driftedIntoThread = chatSessionMode === 'new_chat' && !isBareApp(nowPath);
+      if (driftedFromStart || driftedIntoThread) {
+        const msg = `Chat switched during "${stage}" (${jobChatPath} -> ${nowPath}) while chat mode was ${chatSessionMode}. Prompt was not sent, no quota used.`;
+        console.error(`[MythicFrame BEI] ${msg}`);
+        clearComposer();
+        if (activeRunningJobId === jobId) activeRunningJobId = null;
+        if (keepAlivePort) keepAlivePort.disconnect();
+        try {
+          chrome.runtime.sendMessage({ type: 'GENERATION_FAILED', data: { jobId, error: msg, reason: 'chat_switched' } });
+        } catch (e) {}
+        return true;
+      }
+      return false;
+    };
+
     // Always clear the composer of any previous dirty text or failed attachment chips before starting!
     reportProgress(jobId, 'clearing', 'Preparing pristine composer...');
     clearComposer();
     await new Promise(r => setTimeout(r, 350));
+    if (abortIfSwitchedChat('clearing')) return;
     composer = getComposerElement() || composer;
 
     // Ensure prompt explicitly requests image creation if not already tagged
@@ -2255,9 +2328,11 @@
     }
 
     // 4. Inject prompt text into the fresh composer
+    if (abortIfSwitchedChat('before_prompt_text')) return;
     reportProgress(jobId, 'submitting_prompt', 'Injecting prompt directive into composer...');
     setComposerText(composer, promptToSend);
     await new Promise(r => setTimeout(r, 450));
+    if (abortIfSwitchedChat('after_prompt_text')) return;
 
     let refChatPath = null;
     // 4b. Reference gate: the character reference must be attached in THIS chat before sending.
@@ -2276,13 +2351,15 @@
       }
       if (attached < images.length) {
         clearComposer();
+        if (activeRunningJobId === jobId) activeRunningJobId = null;
         if (keepAlivePort) keepAlivePort.disconnect();
         try {
           chrome.runtime.sendMessage({ type: 'GENERATION_FAILED', data: { jobId, error: `Reference image not attached (${attached}/${images.length}); prompt was not sent so a different character is not drawn.` } });
         } catch (e) {}
         return;
       }
-      refChatPath = window.location.pathname;
+      if (abortIfSwitchedChat('references_confirmed')) return;
+      refChatPath = jobChatPath;
       reportProgress(jobId, 'references_confirmed', `Reference confirmed in composer (${attached}/${images.length}) in ${refChatPath}.`);
       await new Promise(r => setTimeout(r, 600));
     }
@@ -2298,6 +2375,7 @@
     if (!verification.ok) {
       console.error('[MythicFrame BEI] PRE-SEND VERIFICATION FAILED:', verification.reason);
       clearComposer();
+      if (activeRunningJobId === jobId) activeRunningJobId = null;
       if (keepAlivePort) keepAlivePort.disconnect();
       try {
         chrome.runtime.sendMessage({
@@ -2397,10 +2475,17 @@
 
     // Click send button
     if (!contextAlive()) return;
+    if (cancelledInPage.has(jobId)) {
+      console.warn(`[MythicFrame BEI] Job ${jobId} was cancelled/dropped before send; not sending.`);
+      clearComposer();
+      if (activeRunningJobId === jobId) activeRunningJobId = null;
+      if (keepAlivePort) keepAlivePort.disconnect();
+      return;
+    }
     // PRE-SEND CHECKLIST: references, same chat, prompt text, Create image tag, aspect ratio, resolution, format, model.
     {
       const extras = pageJobExtras.get(jobId) || {};
-      const check = await runPreSendChecklist({ images, refChatPath, promptToSend, aspectRatio, modelQuality, resolution: extras.resolution, format: extras.format });
+      const check = await runPreSendChecklist({ images, refChatPath: jobChatPath, promptToSend, aspectRatio, modelQuality, resolution: extras.resolution, format: extras.format, newChat: chatSessionMode === 'new_chat' });
       console.log(`[MythicFrame BEI] Pre-send checklist: ${check.summary}`);
       reportProgress(jobId, check.ok ? 'presend_checklist_ok' : 'presend_checklist_failed', `Pre-send checklist: ${check.summary}`);
       if (!check.ok) {
@@ -3044,7 +3129,17 @@
                   clickStopButton();
                   clearComposer();
                   const excerpt = respText.length > 200 ? respText.substring(0, 200) + '...' : respText;
-                  const textNotice = `Gemini completed response with text instead of an image: "${excerpt}"`;
+                  let domInfo = '';
+                  if (animatedMode) {
+                    // Diagnostic: what the reply actually holds, so the GIF selector can be fixed from one run.
+                    try {
+                      const media = Array.from(targetResponse.querySelectorAll('img, video, canvas, source, generated-video, [class*="gif" i], [class*="video" i]')).slice(0, 12)
+                        .map(el => `${el.tagName.toLowerCase()}${el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.') : ''}[${String(el.currentSrc || el.src || '').slice(0, 24)}]${el.closest('generated-video') ? '(in gv)' : ''}`);
+                      const custom = Array.from(new Set(Array.from(targetResponse.querySelectorAll('*')).map(e => e.tagName.toLowerCase()).filter(t => t.includes('-')))).slice(0, 15);
+                      domInfo = ` | DOM: media=${media.join(', ') || 'none'}; custom=${custom.join(',')}; ownTurnFound=${Boolean(findOwnQuery())}; elapsed=${Math.round(elapsed / 1000)}s`;
+                    } catch (e) {}
+                  }
+                  const textNotice = `Gemini completed response with text instead of an image: "${excerpt}"${domInfo}`;
                   console.warn(`[MythicFrame BEI] ${textNotice}`);
                   try {
                     chrome.runtime.sendMessage({
@@ -3508,6 +3603,14 @@
     }
 
     if (request.action === 'CANCEL_GENERATION' || request.action === 'CLEAR_COMPOSER') {
+      // A dropped/cancelled job must stop even while it is still uploading (no cancel handler yet);
+      // otherwise it kept running, sent its prompt, and blocked the next job in this tab.
+      const cj = request.data && request.data.jobId;
+      if (cj) {
+        cancelledInPage.add(cj);
+        if (activeRunningJobId === cj) activeRunningJobId = null;
+        if (recoveringJobId === cj) recoveringJobId = null;
+      }
       clickStopButton();
       if (typeof activeCancelHandler === 'function') {
         activeCancelHandler('Cancelled from MythicFrame Studio');

@@ -768,6 +768,45 @@ export class BEIBridgeServer {
           return;
         }
 
+        // Stop or restart the MythicFrame server (popup buttons, MCP mythic_restart_server).
+        // Refused while jobs are pending unless force: true (e.g. every result came back bugged).
+        if (req.method === 'POST' && (url.pathname === '/api/bei/server/restart' || url.pathname === '/api/bei/server/stop')) {
+          let body = '';
+          req.on('data', chunk => { body += chunk; });
+          req.on('end', () => {
+            let data: any = {};
+            try { data = JSON.parse(body || '{}'); } catch {}
+            const restart = url.pathname.endsWith('/restart');
+            const pending = Array.from(this.pendingJobs.keys());
+            if (pending.length && data.force !== true) {
+              res.writeHead(409, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ success: false, error: `${pending.length} job(s) still running; not ${restart ? 'restarting' : 'stopping'}. Send force: true only if their results are all bugged.`, pendingJobs: pending }));
+              return;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: true, action: restart ? 'restart' : 'stop', cancelledJobs: pending, reason: data.reason || null }));
+            console.log(`[MythicFrame BEI Bridge] Server ${restart ? 'restart' : 'stop'} requested (${data.reason || 'no reason'}; pending: ${pending.length}).`);
+            setTimeout(() => {
+              if (restart) {
+                try {
+                  const logDir = path.join(process.cwd(), 'logs');
+                  if (!fs.existsSync(logDir)) fs.mkdirSync(logDir, { recursive: true });
+                  const out = fs.openSync(path.join(logDir, 'server.log'), 'a');
+                  const child = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], {
+                    cwd: process.cwd(), detached: true, windowsHide: true, stdio: ['ignore', out, out],
+                    env: { ...process.env, MYTHIC_WAIT_FOR_PORTS: '1' }
+                  });
+                  child.unref();
+                } catch (e) {
+                  console.error('[MythicFrame BEI Bridge] Could not spawn the new server:', e);
+                }
+              }
+              process.exit(0);
+            }, 400);
+          });
+          return;
+        }
+
         if (req.method === 'POST' && url.pathname === '/api/bei/reset-session') {
           this.handleResetSessionRequest(req, res);
           return;

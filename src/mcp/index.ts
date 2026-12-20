@@ -49,6 +49,7 @@ import { spawn } from "child_process";
 import {
   checkMythicStatus,
   launchMythicServer,
+  controlMythicServer,
   openBEITab,
   scanBEIAccounts,
   generateWithBEI,
@@ -402,6 +403,15 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         inputSchema: { type: "object", properties: {}, required: [] }
       },
       {
+        name: "mythic_restart_server",
+        description: "Restarts or stops the MythicFrame server (web UI + BEI bridge), e.g. after code updates or when it misbehaves. Refused while generation jobs are running, unless allResultsBugged is true (every recent result was wrong, so running jobs are not worth keeping). Never use it just to retry one failed job.",
+        inputSchema: { type: "object", properties: {
+          action: { type: "string", enum: ["restart", "stop"], description: "Default 'restart'" },
+          allResultsBugged: { type: "boolean", description: "true only if every recent result was bugged; allows restarting while jobs are running (they are cancelled)" },
+          reason: { type: "string", description: "Short reason, logged" }
+        }, required: [] }
+      },
+      {
         name: "mythic_open_tab",
         description: "Opens or focuses a Google Gemini or ChatGPT tab in Chrome via BEI so the user can log in.",
         inputSchema: {
@@ -697,6 +707,7 @@ async function runBEIGeneration(args: any, prompt: string, wantTransparent: bool
     `Job ID: ${beiRes.jobId}`,
     `Mode: ${genMode}`,
     meta.chatName ? `Active Chat: ${meta.chatName}` : '',
+    meta.referencesSent !== undefined ? `References sent: ${meta.referencesSent}${meta.referencesReused ? ` (reused from the last job of this project: ${meta.referencesReused.join(', ')})` : ''}` : '',
     meta.chatId ? `Chat ID: ${meta.chatId}` : '',
     meta.email ? `Account: ${meta.email}${meta.tier ? ` (${meta.tier})` : ''}` : '',
     `Quality: ${args.quality || 'ultra_original'}`,
@@ -883,6 +894,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     else if (name === "mythic_launch_server") {
       const res = await launchMythicServer();
+      return { content: [{ type: "text", text: res.message }], isError: !res.success };
+    }
+    else if (name === "mythic_restart_server") {
+      const res = await controlMythicServer(args.action === 'stop' ? 'stop' : 'restart', args.allResultsBugged === true, typeof args.reason === 'string' ? args.reason : '');
       return { content: [{ type: "text", text: res.message }], isError: !res.success };
     }
     else if (name === "mythic_open_tab") {

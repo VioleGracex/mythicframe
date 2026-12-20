@@ -1723,6 +1723,13 @@ async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds 
     }
   }
 
+  // Before reloading or firing fallbacks, check if a timed-out sendMessage already started the job.
+  const alreadyRunning1 = await askTabJobStatus(tabId, jobId);
+  if (alreadyRunning1 && alreadyRunning1.running) {
+    console.log(`[MythicFrame BEI] Job ${jobId} is already running on tab ${tabId} after sendMessage timeout; skipping reload/retry.`);
+    return { success: true, method: 'already_running' };
+  }
+
   // Step 2: Tab reload recovery — if listeners are detached from an older session, reload tab in background
   console.log(`[MythicFrame BEI] Tab ${tabId} message endpoint detached. Reloading tab in background to bind fresh listeners...`);
   try {
@@ -1754,6 +1761,11 @@ async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds 
   }
 
   // Step 3: Direct execution fallback via chrome.scripting.executeScript (No uncontrolled recovery tabs)
+  const alreadyRunning2 = await askTabJobStatus(tabId, jobId);
+  if (alreadyRunning2 && alreadyRunning2.running) {
+    console.log(`[MythicFrame BEI] Job ${jobId} is already running on tab ${tabId}; skipping executeScript fallback.`);
+    return { success: true, method: 'already_running' };
+  }
 
   console.log(`[MythicFrame BEI] Dispatching via direct executeScript fallback to tab ${tabId}...`);
   try {
@@ -2323,7 +2335,8 @@ setInterval(async () => {
         await assistWindow(job.tabId, jobId, 'stalled');
         continue;
       }
-      if (stage <= 2 && vis === 'unresponsive' && !job.stallReloaded && !job.dispatching && !job.isText) {
+      // Never reload once the prompt is sent: the reload lost GIF jobs mid-generation (page busy, not dead).
+      if (stage <= 2 && vis === 'unresponsive' && !job.stallReloaded && !job.dispatching && !job.isText && !job.submitted) {
         job.stallStage = 3;
         job.stallReloaded = true;
         emitAuditLog('STALL_RELOAD', `Job ${jobId} stalled ${where} and the page stopped responding; reloading tab ${job.tabId} to resume`, { jobId, tabId: job.tabId });
@@ -2573,12 +2586,12 @@ async function startJobOnTab(job, tabId) {
   });
 
   const live = activeJobs.get(jobId);
-  if (live) live.dispatching = true;
+  if (live) { live.dispatching = true; live.lastDispatchAt = Date.now(); }
   try {
     await dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds, accountSlot, images, tabMode, bringTabToFront, aspectRatio, quality, modelQuality, chatMode, job.mode || 'image', ownSnippet);
   } finally {
     const j = activeJobs.get(jobId);
-    if (j) j.dispatching = false;
+    if (j) { j.dispatching = false; j.lastDispatchAt = Date.now(); }
   }
 }
 
@@ -3373,6 +3386,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "NAV_TRACE") {
+    const d = message.data || {};
+    const tabId = sender && sender.tab ? sender.tab.id : null;
+    const job = d.jobId ? activeJobs.get(d.jobId) : Array.from(activeJobs.values()).find(j => j.tabId === tabId);
+    if (job || d.jobId) {
+      const c = d.lastClick;
+      const click = c ? ` | last click ${c.trusted ? 'USER' : 'SCRIPT'} ${c.tag || ''} "${c.label || ''}" ${c.href || ''}` : ' | no click in last 5s';
+      emitAuditLog('NAV_TRACE', `Tab ${tabId} ${d.kind}: ${d.from} -> ${d.to} (job ${d.jobId || (job && job.jobId) || '?'}, submitted: ${Boolean(job && job.submitted)})${click} | stack: ${String(d.stack || '').slice(0, 400)}`, { tabId, jobId: d.jobId || (job && job.jobId) });
+    }
+    sendResponse({ ack: true });
+    return true;
+  }
+
   if (message.type === "CHAT_SESSION_RESET") {
     const { jobId, reason } = message.data || {};
     const job = activeJobs.get(jobId);
@@ -3864,7 +3890,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     // a second one returned half-rendered previews (and re-sent prompts -> duplicates).
     for (const [jobId, job] of Array.from(activeJobs.entries())) {
       if (job.tabId === tabId) {
-        if (job.isText || job.dispatching) continue; // dispatchPromptToTab handles its own reloads
+        if (job.isText || job.dispatching || (Date.now() - (job.lastDispatchAt || 0) < 4000)) continue; // dispatchPromptToTab handles its own reloads
         const status = await askTabJobStatus(tabId, jobId);
         if (status && status.running) {
           console.log(`[MythicFrame BEI] Tab ${tabId} URL changed but job ${jobId} is still running in the page. No recovery needed.`);
@@ -3890,22 +3916,30 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
         } else {
           // Draft Loss case: Re-dispatch prompt to composer
           console.log(`[MythicFrame BEI] Tab ${tabId} reloaded before submission. Re-dispatching prompt for job ${jobId}...`);
-          await dispatchPromptToTab(
-            tabId,
-            jobId,
-            job.target,
-            job.prompt,
-            job.timeoutSeconds,
-            job.accountSlot,
-            job.images,
-            job.tabMode,
-            job.bringTabToFront,
-            job.aspectRatio,
-            job.quality,
-            job.modelQuality,
-            job.chatSessionMode || 'same_chat',
-            job.mode || 'image'
-          );
+          job.dispatching = true;
+          job.lastDispatchAt = Date.now();
+          try {
+            await dispatchPromptToTab(
+              tabId,
+              jobId,
+              job.target,
+              job.prompt,
+              job.timeoutSeconds,
+              job.accountSlot,
+              job.images,
+              job.tabMode,
+              job.bringTabToFront,
+              job.aspectRatio,
+              job.quality,
+              job.modelQuality,
+              // Keep the mode decided at dispatch (decideChatMode may have forced new_chat).
+              job.chatMode || job.chatSessionMode || 'same_chat',
+              job.mode || 'image'
+            );
+          } finally {
+            job.dispatching = false;
+            job.lastDispatchAt = Date.now();
+          }
         }
       }
     }

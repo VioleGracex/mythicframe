@@ -47,6 +47,12 @@ async function checkBridgeStatus() {
           badge.textContent = 'Bridge Up (No Tab)';
           badge.className = 'badge badge-connected';
         }
+        const feedback = document.getElementById('launcherFeedback');
+        if (feedback && feedback.dataset.isError === '1') {
+          feedback.textContent = '';
+          feedback.style.display = 'none';
+          feedback.dataset.isError = '0';
+        }
         return data;
       }
     } catch (e) {}
@@ -257,8 +263,14 @@ document.addEventListener('DOMContentLoaded', () => {
         feedback.textContent = text;
         feedback.style.display = 'block';
         feedback.style.color = isError ? '#f87171' : '#a78bfa';
+        feedback.dataset.isError = isError ? '1' : '0';
       }
     };
+    if (feedback) {
+      feedback.textContent = '';
+      feedback.style.display = 'none';
+      feedback.dataset.isError = '0';
+    }
 
     // 1. First probe if MythicFrame Studio is already alive and running
     let isAlive = false;
@@ -360,6 +372,64 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('openBridgeBtn').addEventListener('click', () => {
     chrome.tabs.create({ url: `http://localhost:${BRIDGE_PORT}/api/bei/status` });
   });
+
+  // Stop / restart the MythicFrame server through the bridge. Running jobs are kept unless the user confirms.
+  async function controlServer(action) {
+    const feedback = document.getElementById('launcherFeedback');
+    const show = (text, isError = false) => {
+      if (!feedback) return;
+      feedback.textContent = text;
+      feedback.style.display = 'block';
+      feedback.style.color = isError ? '#f87171' : '#4ade80';
+      feedback.dataset.isError = isError ? '1' : '0';
+    };
+    if (feedback) {
+      feedback.textContent = '';
+      feedback.style.display = 'none';
+      feedback.dataset.isError = '0';
+    }
+    const call = (force) => fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/server/${action}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force, reason: 'extension popup' }), signal: AbortSignal.timeout(5000)
+    });
+    try {
+      let res = await call(false);
+      if (res.status === 409) {
+        const body = await res.json().catch(() => ({}));
+        const n = (body.pendingJobs || []).length;
+        if (!confirm(`${n} job(s) are still running. ${action === 'restart' ? 'Restart' : 'Stop'} anyway? They will be cancelled.`)) {
+          show(`${action === 'restart' ? 'Restart' : 'Stop'} cancelled: ${n} job(s) running.`, true);
+          return;
+        }
+        res = await call(true);
+      }
+      if (!res.ok) { show(`Server refused: HTTP ${res.status}`, true); return; }
+      if (action === 'stop') {
+        show('MythicFrame server stopped.');
+        setTimeout(() => { checkBridgeStatus(); if (feedback && feedback.dataset.isError !== '1') feedback.style.display = 'none'; }, 2500);
+        return;
+      }
+      show('Restarting MythicFrame server...');
+      const start = Date.now();
+      while (Date.now() - start < 45000) {
+        await new Promise(r => setTimeout(r, 1500));
+        try {
+          const st = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/api/bei/status`, { signal: AbortSignal.timeout(1000) });
+          if (st.ok && Date.now() - start > 3000) {
+            show('MythicFrame server restarted.');
+            checkBridgeStatus();
+            setTimeout(() => { if (feedback && feedback.dataset.isError !== '1') feedback.style.display = 'none'; }, 3000);
+            return;
+          }
+        } catch (e) {}
+      }
+      show('Server did not come back within 45s. Use Launch MythicFrame Studio.', true);
+    } catch (e) {
+      show(action === 'stop' ? 'Server is not running.' : 'Server is not running. Use Launch MythicFrame Studio to start it.', true);
+    }
+  }
+  document.getElementById('restartServerBtn').addEventListener('click', () => controlServer('restart'));
+  document.getElementById('stopServerBtn').addEventListener('click', () => controlServer('stop'));
 
   async function openBeiFolder() {
     const feedback = document.getElementById('launcherFeedback');
