@@ -213,6 +213,12 @@ function isSlotUnhealthy(target, slot) {
   return recentSlotFailures(target, slot) >= UNHEALTHY_THRESHOLD;
 }
 
+/** Per-request reroute policy: allowReroute:false or an allowedSlots list keeps the job on the caller's accounts. */
+function rerouteAllowed(job, slot) {
+  if (!job || job.allowReroute === false) return false;
+  return !Array.isArray(job.allowedSlots) || job.allowedSlots.length === 0 || job.allowedSlots.includes(slot);
+}
+
 /** Copy of a finished job for a single retry on another account slot. */
 function buildRerouteJob(job, jobId, slot) {
   return {
@@ -220,7 +226,8 @@ function buildRerouteJob(job, jobId, slot) {
     modelQuality: job.modelQuality, accountSlot: slot, timeoutSeconds: job.timeoutSeconds, images: job.images || [],
     tabMode: job.tabMode, bringTabToFront: job.bringTabToFront, chatSessionMode: job.chatSessionMode || 'new_chat',
     tabSessionId: job.tabSessionId, quality: job.quality, dispatchMode: job.dispatchMode, mode: job.mode || 'image', projectId: job.projectId || 'default',
-    source: job.source, receivedAt: job.receivedAt || Date.now(), deadline: Date.now() + 30 * 60 * 1000, limitRerouted: true
+    source: job.source, receivedAt: job.receivedAt || Date.now(), deadline: Date.now() + 30 * 60 * 1000, limitRerouted: true,
+    allowReroute: job.allowReroute, allowedSlots: job.allowedSlots
   };
 }
 
@@ -2401,7 +2408,7 @@ function rerouteQueuedJobsOffSlot(target, slot) {
   }
   for (const job of moved) {
     const choice = target === 'gemini' ? chooseGeminiAccount(slot, job.dispatchMode) : null;
-    if (!choice || choice.slot === slot) {
+    if (!choice || choice.slot === slot || !rerouteAllowed(job, choice.slot)) {
       sendToBridge({ type: "GENERATION_FAILED", data: { jobId: job.jobId, error: allLimitedMessage(target) } });
       continue;
     }
@@ -2581,6 +2588,7 @@ async function startJobOnTab(job, tabId) {
 function reconcileWithServer(pendingJobIds) {
   if (!Array.isArray(pendingJobIds)) return;
   const pending = new Set(pendingJobIds);
+  requeueSavedJobs(pending);
   const now = Date.now();
   const GRACE_MS = 15000;
   for (const [tabId, q] of tabQueues.entries()) {
@@ -2942,6 +2950,19 @@ async function handleBridgeCommand(msg) {
       }
       parsedSlot = allowedSlot;
     }
+    // Caller restricted which accounts may be used (allowedSlots): never route outside that list.
+    const allowedSlots = Array.isArray(data.allowedSlots) && data.allowedSlots.length ? data.allowedSlots : null;
+    if (allowedSlots && !allowedSlots.includes(parsedSlot)) {
+      const alt = allowedSlots.find(s => !isSlotBlocked(s) && !isSlotExhausted(target, s));
+      if (alt === undefined) {
+        const msg = `No allowed account is available (allowedSlots: ${allowedSlots.join(', ')}; blocked or at their limit). Not using other accounts (not in allowedSlots).`;
+        emitAuditLog('ACCOUNT_BLOCKED', `Job ${jobId}: ${msg}`, { jobId, target });
+        sendToBridge({ type: "GENERATION_FAILED", data: { jobId, error: msg } });
+        return;
+      }
+      routeReason = `restricted to allowedSlots [${allowedSlots.join(', ')}]`;
+      parsedSlot = alt;
+    }
     if (target === 'gemini') {
       const chosen = knownGoogleAccounts.get(parsedSlot);
       emitAuditLog('ACCOUNT_SELECTED', `Job ${jobId} -> slot ${parsedSlot} (${getAccountTier(chosen)}): ${routeReason || 'default slot'}`, {
@@ -2976,6 +2997,7 @@ async function handleBridgeCommand(msg) {
       jobId, target, prompt, fullPrompt, aspectRatio, modelQuality, accountSlot: parsedSlot, timeoutSeconds, images,
       tabMode, bringTabToFront, chatSessionMode, mode, tabSessionId, quality, dispatchMode,
       projectId: projectId || 'default', source, receivedAt,
+      allowReroute: data.allowReroute !== false, allowedSlots: allowedSlots || undefined,
       deadline: receivedAt + 30 * 60 * 1000 // hard safety net; the server normally cancels much earlier
     };
     try {
@@ -3516,7 +3538,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       // Retry this job once on another account instead of failing it.
       if (job.target === 'gemini' && !job.limitRerouted) {
         const choice = chooseGeminiAccount(slot, job.dispatchMode);
-        if (choice && choice.slot !== slot) {
+        if (choice && choice.slot !== slot && rerouteAllowed(job, choice.slot)) {
           const retry = buildRerouteJob(job, jobId, choice.slot);
           emitAuditLog('JOB_REROUTED_LIMIT', `Job ${jobId}: slot ${slot} hit its limit; retrying on slot ${choice.slot} (${choice.reason})`, {
             jobId, target: job.target, accountSlot: choice.slot, email: maskEmail(knownGoogleAccounts.get(choice.slot)?.email)
@@ -3548,7 +3570,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const maybeStillRunning = /stuck with no output|timed? ?out/i.test(error || '');
       if (!job.limitRerouted && !maybeStillRunning) {
         const choice = chooseGeminiAccount(slot, job.dispatchMode, slot);
-        if (choice) {
+        if (choice && rerouteAllowed(job, choice.slot)) {
           emitAuditLog('JOB_REROUTED_FAILURE', `Job ${jobId}: slot ${slot} failed (${String(error).slice(0, 80)}); retrying on slot ${choice.slot} (${choice.reason})`, {
             jobId, target: job.target, accountSlot: choice.slot, email: maskEmail(knownGoogleAccounts.get(choice.slot)?.email)
           });
@@ -3907,7 +3929,34 @@ chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
   }
 });
 
-chrome.tabs.onRemoved.addListener(async (tabId) => {
+// Jobs not yet sent to Gemini survive a browser restart: saved here when their window closes, and
+// re-queued after reconnect if the server is still waiting for them (see reconcileWithServer).
+const REQUEUE_KEY = 'mythicRequeueJobs';
+async function saveForRequeue(jobs) {
+  if (!jobs.length) return;
+  try {
+    const cur = (await chrome.storage.local.get(REQUEUE_KEY))[REQUEUE_KEY] || [];
+    const byId = new Map(cur.map(j => [j.jobId, j]));
+    for (const j of jobs) byId.set(j.jobId, { ...j, savedAt: Date.now() });
+    await chrome.storage.local.set({ [REQUEUE_KEY]: Array.from(byId.values()).slice(-30) });
+  } catch (e) {}
+}
+let requeueChecked = false;
+async function requeueSavedJobs(pending) {
+  if (requeueChecked) return;
+  requeueChecked = true;
+  let saved = [];
+  try { saved = (await chrome.storage.local.get(REQUEUE_KEY))[REQUEUE_KEY] || []; await chrome.storage.local.remove(REQUEUE_KEY); } catch (e) { return; }
+  for (const j of saved) {
+    if (!pending.has(j.jobId) || activeJobs.has(j.jobId) || Date.now() - (j.savedAt || 0) > 20 * 60 * 1000) continue;
+    emitAuditLog('JOB_REQUEUED', `Re-queued job ${j.jobId} after the browser/tab closed before it was sent`, { jobId: j.jobId, target: j.target, accountSlot: j.accountSlot });
+    routeJobToTab({ ...j, receivedAt: Date.now(), deadline: Date.now() + 30 * 60 * 1000 }).catch(err => {
+      sendToBridge({ type: "GENERATION_FAILED", data: { jobId: j.jobId, error: `Browser tab was closed; re-queue failed: ${err.message || err}` } });
+    });
+  }
+}
+
+chrome.tabs.onRemoved.addListener(async (tabId, removeInfo = {}) => {
   releaseTab(tabId);
   keepVisibleTabs.delete(tabId);
   clearTabIdle(tabId);
@@ -3920,7 +3969,11 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   // Jobs still waiting on the closed tab move to another tab of the same account.
   const orphaned = tabQueues.get(tabId) || [];
   tabQueues.delete(tabId);
-  for (const job of orphaned) {
+  // Window/browser closing (e.g. Chrome restart): keep unsent jobs for after the restart instead of failing them.
+  const closingWindow = Boolean(removeInfo.isWindowClosing);
+  const unsentActive = Array.from(activeJobs.values()).filter(j => j.tabId === tabId && !j.submitted && !j.isText);
+  if (closingWindow) await saveForRequeue([...orphaned, ...unsentActive].map(j => { const { tabId: _t, ...rest } = j; return rest; }));
+  for (const job of (closingWindow ? [] : orphaned)) {
     routeJobToTab(job).catch(err => {
       sendToBridge({ type: "GENERATION_FAILED", data: { jobId: job.jobId, error: `Tab closed and re-routing failed: ${err.message || err}` } });
     });
@@ -3929,6 +3982,19 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   for (const [jobId, job] of activeJobs.entries()) {
     if (job.tabId === tabId) {
       activeJobFound = true;
+      // Not sent to Gemini yet: move it (or keep it for after the restart) instead of failing.
+      if (!job.submitted && !job.isText) {
+        activeJobs.delete(jobId);
+        persistSessionJobs();
+        if (!closingWindow) {
+          const { tabId: _t, ...rest } = job;
+          routeJobToTab({ ...rest, receivedAt: Date.now() }).catch(err => {
+            sendToBridge({ type: "GENERATION_FAILED", data: { jobId, error: `Browser tab was closed before sending; re-routing failed: ${err.message || err}` } });
+          });
+        }
+        emitAuditLog("TAB_CLOSED", `Tab ${tabId} closed before job ${jobId} was sent; ${closingWindow ? "kept for after restart" : "moved to another tab"}`, { tabId, jobId });
+        continue;
+      }
       const target = job.target;
       const slot = job.accountSlot;
       activeJobs.delete(jobId);
@@ -3944,7 +4010,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({
           type: "GENERATION_FAILED",
-          data: { jobId, error: "Browser tab was closed during generation" }
+          data: { jobId, error: "Browser tab was closed during generation (the prompt was already sent, so it is not re-sent to avoid a duplicate)" }
         }));
       }
     }

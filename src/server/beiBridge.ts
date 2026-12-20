@@ -237,6 +237,23 @@ export function summarizeRecurringIssues(minCount = 3): string[] {
   return issues;
 }
 
+/** Machine-readable failure reason for /api/bei/generate error bodies, so callers can decide whether to retry. */
+export function classifyFailureReason(message: string, isCancelled = false): string {
+  const m = message || '';
+  if (isCancelled) return 'cancelled';
+  if (/INTERNET_UNREACHABLE/i.test(m)) return 'offline';
+  if (/limit|quota|rate.?limit/i.test(m)) return 'limit';
+  if (/blocked by local BEI_BLOCKED_EMAILS|not in allowedSlots|reroute disabled/i.test(m)) return 'blocked';
+  if (/text instead of an image|finished without an image/i.test(m)) return 'text_only';
+  if (/stale/i.test(m)) return 'stale_result';
+  if (/composer/i.test(m)) return 'composer_missing';
+  if (/Prompt not found in the chat/i.test(m)) return 'prompt_lost';
+  if (/tab was closed|tab closed/i.test(m)) return 'tab_closed';
+  if (/timed? ?out|stuck with no output/i.test(m)) return 'timeout';
+  if (/not connected/i.test(m)) return 'not_connected';
+  return 'unknown';
+}
+
 export interface BEIBridgeStatus {
   connected: boolean;
   port: number;
@@ -1535,6 +1552,8 @@ Tell the user which issue keeps happening and propose a code fix in MythicFrame 
             slotExplicit: hasExplicitSlot && payload.slotExplicit === true,
             preferredEmail: preferredEmail || email,
             preferredEmailIsDefault: payload.preferredEmailIsDefault === true,
+            allowReroute: payload.allowReroute !== false,
+            allowedSlots: Array.isArray(payload.allowedSlots) ? payload.allowedSlots.map((n: any) => parseInt(n, 10)).filter((n: number) => !isNaN(n)) : undefined,
             timeoutSeconds: effectiveTimeout,
             images,
             tabMode,
@@ -1571,7 +1590,9 @@ Tell the user which issue keeps happening and propose a code fix in MythicFrame 
             res.end(JSON.stringify(result));
           })
           .catch(err => {
-            const isCancelled = /cancel|abort|stop/i.test(err?.message || '');
+            // Only a real cancel ("CANCELLED: ...") is a 499. "Pre-send verification aborted submission" etc. used to be 499 too.
+            const isCancelled = /^CANCELLED:/i.test(err?.message || '');
+            const reason = classifyFailureReason(err?.message || '', isCancelled);
             writeSessionAuditLog({
               event: isCancelled ? 'PROMPT_CANCELLED' : 'PROMPT_FAILED',
               target,
@@ -1583,7 +1604,9 @@ Tell the user which issue keeps happening and propose a code fix in MythicFrame 
             res.writeHead(isCancelled ? 499 : 500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({
               error: isCancelled ? 'BEI_GENERATION_CANCELLED' : 'BEI_GENERATION_FAILED',
-              message: err?.message || String(err),
+              reason,
+              retryable: !['cancelled', 'limit', 'offline', 'blocked'].includes(reason),
+              message: err?.message || String(err) || 'unknown error',
               jobId
             }));
           });

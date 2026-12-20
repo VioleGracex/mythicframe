@@ -1,6 +1,6 @@
 {
   "name": "mcp-server",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "description": "MythicFrame MCP server (bundled from src/mcp by `npm run build:mcp`; keep version in sync with the root package.json and bei-extension/manifest.json)",
   "main": "index.js",
   "scripts": {

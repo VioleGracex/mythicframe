@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.8.1] — 2026-12-20 *(BEI Extension v1.8.1)*
+
+### Fixed
+- **"New chat" opened an existing chat (often one another PC was using)**: the New-chat button selector also matched every recent-chat link in the sidebar (`a[href*="/app"]`). Now only the real New-chat control is used; if the page is still in a thread afterwards, a clean `/app` page is loaded and the unsent job re-dispatched there.
+- **GIF mode: "Gemini completed response with text instead of an image: 'Your GIF is ready!'"**: GIF jobs keep polling for up to 150s after a GIF/animation caption instead of failing at 12s. Reload recovery now finds and delivers `<generated-video>` GIFs (raw animated file).
+- **GIF mode: stale GIF from an earlier chat returned as the result**: only GIFs inside the reply under this job's own prompt count, and any GIF source already on the page before submission is rejected.
+- **Composer not found after a stall/reload**: the pre-send check waits up to 8s for Gemini to re-mount the input box (was 200ms); if the composer is still missing, a clean chat page is loaded and the job retried once before failing.
+- **HTTP 499 for non-cancel failures**: only real cancels return 499. Error bodies now carry `reason` (`text_only`, `stale_result`, `composer_missing`, `prompt_lost`, `limit`, `offline`, `tab_closed`, `timeout`, `blocked`, `cancelled`, `unknown`) and `retryable`.
+- **Chrome restart killed queued jobs**: jobs not yet sent to Gemini are kept when their window closes and re-queued after reconnect if the server is still waiting; a tab closed mid-queue moves unsent jobs to another tab. Jobs already sent fail with a clear `tab_closed` message (never re-sent).
+
+### Added
+- **Per-request account control**: `allowReroute: false` keeps a job on its account (no retry on another slot); `allowedSlots: [..]` restricts both the first pick and every reroute to those slots.
+
 ## [1.8.0] — 2026-12-17 *(BEI Extension v1.8.0)*
 
 The app, MCP server and BEI extension now share one version number.

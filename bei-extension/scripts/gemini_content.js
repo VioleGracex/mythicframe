@@ -1461,8 +1461,8 @@
     for (let attempt = 0; attempt < 3; attempt++) {
       let composer = getComposerElement();
       if (!composer || !document.body.contains(composer)) {
-        await new Promise(r => setTimeout(r, 200));
-        composer = getComposerElement();
+        // Gemini re-mounts the input box after navigation: give it a few seconds instead of 200ms.
+        composer = await waitForComposer(8000);
         if (!composer) return { ok: false, reason: 'Composer input field not found or detached from DOM.' };
       }
 
@@ -1827,9 +1827,37 @@
         continue;
       }
 
+      // GIF / animate jobs: deliver the raw animated file from <generated-video> (never flatten it).
+      const gifEl = response.querySelector('generated-video img.gif-image, generated-video img, generated-video video');
+      const gifSrc = gifEl && (gifEl.currentSrc || gifEl.src);
+      if (gifSrc && (gifEl.tagName !== 'IMG' || gifEl.complete)) {
+        let data = null;
+        try {
+          const blob = await (await fetch(gifSrc)).blob();
+          data = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => res(null); fr.readAsDataURL(blob); });
+        } catch (e) {}
+        if (recoveringJobId !== jobId) return;
+        stop();
+        try {
+          chrome.runtime.sendMessage({
+            type: 'GENERATION_COMPLETED',
+            data: {
+              jobId, image: data || gifSrc, target: 'gemini',
+              metadata: {
+                srcUrl: gifSrc, width: gifEl.naturalWidth || gifEl.videoWidth || 640, height: gifEl.naturalHeight || gifEl.videoHeight || 360,
+                retrievalMethod: 'recovered_animated', imageFormat: data ? 'base64' : 'url', imageSize: (data || '').length,
+                chatName: extractActiveChatName(), chatUrl: window.location.href
+              }
+            }
+          });
+        } catch (e) {}
+        return;
+      }
+
       const imgs = protocol.getAllImagesRecursively(response)
         .filter(img => protocol.isGeneratedImage(img) && img.complete && (img.naturalWidth > 120 || img.naturalHeight > 120));
       const img = imgs[imgs.length - 1];
+      if (!img && /\b(gif|animation|animated|video)\b/i.test(response.innerText || '') && Date.now() - startedAt < 150000) continue; // GIF still loading
       if (!img) {
         if (!finishedNoImageSince) finishedNoImageSince = Date.now();
         if (Date.now() - finishedNoImageSince > 30000) {
@@ -1915,11 +1943,25 @@
     let composer = await waitForComposer(30000);
 
     if (!composer) {
+      // Usually a half-mounted page after a stall + reload. Load a clean chat page once; the reload
+      // recovery re-dispatches this (unsent) job there. Only fail on the second miss.
+      const navKey = `mf_composer_nav_${jobId}`;
+      let tried = false;
+      try { tried = sessionStorage.getItem(navKey) === '1'; sessionStorage.setItem(navKey, '1'); } catch (e) { tried = true; }
+      if (!tried) {
+        const u = window.location.pathname.match(/^\/u\/\d+/);
+        console.warn('[MythicFrame BEI] Composer not found; loading a clean chat page and retrying once.');
+        reportProgress(jobId, 'connecting', 'Composer not found; reloading a clean chat page and retrying...');
+        if (keepAlivePort) keepAlivePort.disconnect();
+        activeRunningJobId = null;
+        window.location.assign(`${u ? u[0] : ''}/app`);
+        return;
+      }
       if (keepAlivePort) keepAlivePort.disconnect();
       try {
         chrome.runtime.sendMessage({
           type: 'GENERATION_FAILED',
-          data: { jobId, error: 'Gemini Web composer input field not found after waiting. Is the tab fully loaded?' }
+          data: { jobId, error: 'Gemini Web composer input field not found after waiting (also after reloading a clean chat page).', reason: 'composer_missing' }
         });
       } catch (e) {}
       return;
@@ -1940,12 +1982,28 @@
 
     // Only if chatSessionMode === 'new_chat' and currently in an existing conversation thread, start a clean chat!
     if (chatSessionMode === 'new_chat' && window.location.pathname.match(/\/app\/[a-zA-Z0-9_-]{8,}/)) {
-      const newChatBtn = document.querySelector('button[aria-label*="New chat" i], a[aria-label*="New chat" i], [data-test-id="new-chat-button"], a[href="/app"], a[href*="/app"]');
+      // Only the real "New chat" control. The old a[href*="/app"] also matched every recent-chat link in the
+      // sidebar (/app/<id>), so "new chat" opened an existing synced chat, often one another PC was using.
+      const isNewChatHref = (el) => {
+        const href = el.getAttribute && el.getAttribute('href');
+        return !href || /^(https:\/\/gemini\.google\.com)?(\/u\/\d+)?\/app\/?(\?.*)?$/.test(href);
+      };
+      const newChatBtn = Array.from(document.querySelectorAll('button[aria-label*="New chat" i], a[aria-label*="New chat" i], [data-test-id="new-chat-button"], a[href="/app"], a[href$="/app"]'))
+        .find(el => isNewChatHref(el));
+      const threadBefore = window.location.pathname;
       if (newChatBtn) {
         console.log('[MythicFrame BEI] In existing chat thread. Clicking New Chat button to reset composer...');
         newChatBtn.click();
         await new Promise(r => setTimeout(r, 1500));
         composer = await waitForComposer(10000) || composer;
+      }
+      // Still in a thread (button missing, or the click landed in another chat): load a clean /app page.
+      // The reload recovery re-dispatches this job (not yet submitted) into the fresh chat.
+      if (/\/app\/[a-zA-Z0-9_-]{8,}/.test(window.location.pathname)) {
+        const u = window.location.pathname.match(/^\/u\/\d+/);
+        console.warn(`[MythicFrame BEI] New chat did not open (was ${threadBefore}, now ${window.location.pathname}); loading a clean chat page.`);
+        window.location.assign(`${u ? u[0] : ''}/app`);
+        return;
       }
     }
 
@@ -2088,6 +2146,9 @@
     const topQueries = () => Array.from(document.querySelectorAll(USER_QUERY_SEL))
       .filter(q => !q.parentElement || !q.parentElement.closest('user-query, .user-query'));
     const baselineQueries = new Set(topQueries());
+    // GIF sources already on the page before submission (any chat): never a valid result for this job.
+    const baselineGifSrcs = new Set(Array.from(document.querySelectorAll('generated-video img, generated-video video'))
+      .map(el => el.currentSrc || el.src).filter(Boolean));
     const ownSnippet = normalizeTurnText(prompt).slice(0, 160);
     let ownQuery = null;
     const findOwnQuery = () => {
@@ -2355,11 +2416,25 @@
     // GIF results render as <generated-video><img class="gif-image" src="blob:..."> (or a <video>).
     const GIF_SELECTOR = 'generated-video img.gif-image, generated-video img, generated-video video';
     const preExistingGifs = new Set(document.querySelectorAll(GIF_SELECTOR));
+    for (const el of preExistingGifs) { const s = el.currentSrc || el.src; if (s) baselineGifSrcs.add(s); }
+    // Only GIFs inside replies under THIS job's prompt count: Gemini re-renders older chats' GIFs as
+    // new elements after new_chat / reset-session, and those were delivered as stale results.
+    const ownGifs = () => {
+      const replies = ownTurnResponses(Array.from(document.querySelectorAll('model-response, [data-test-id*="model-response"], div.response-container'))
+        .filter(r => !r.closest('user-query, .user-query, .chat-input-container')));
+      const out = [];
+      for (const r of replies) {
+        for (const el of r.querySelectorAll(GIF_SELECTOR)) {
+          const src = el.currentSrc || el.src;
+          if (src && !preExistingGifs.has(el) && !baselineGifSrcs.has(src) && !out.includes(el)) out.push(el);
+        }
+      }
+      return out;
+    };
     const checkInterval = setInterval(async () => {
       try {
         if (!imageDelivered && !jobCancelled && animatedMode) {
-          const fresh = Array.from(document.querySelectorAll(GIF_SELECTOR))
-            .filter(el => !preExistingGifs.has(el) && (el.currentSrc || el.src));
+          const fresh = ownGifs();
           const el = fresh[fresh.length - 1];
           if (el && (el.tagName !== 'IMG' || el.complete)) {
             await deliverImage(el, el.naturalWidth || el.videoWidth || 640, el.naturalHeight || el.videoHeight || 360);
@@ -2722,6 +2797,11 @@
                 const imageChipText = /reusable style|from this image|edit image|download (full|image)|^\s*(here is|here's|here are)\b|\b(sheet|image|illustration|render|picture|artwork|screenshot)\b/i.test(respText); // 9 Dec: an announced image may load after its caption
                 if (!hasImg && imageChipText && elapsed < 120000) {
                   return; // the image is still loading under its chips: keep polling
+                }
+                // GIF mode: "Your GIF is ready!" arrives before the <generated-video> element loads.
+                // Keep polling (the GIF check at the top of the loop delivers it) instead of failing as text.
+                if (animatedMode && (targetResponse.querySelector('generated-video') || /\b(gif|animation|animated|video|loop|clip)\b/i.test(respText)) && elapsed < 150000) {
+                  return;
                 }
                 if (!hasImg) {
                   activeRunningJobId = null;
