@@ -135,6 +135,7 @@ export interface BEITabInfo {
   tier?: string;
   /** Epoch ms until which this account is skipped after hitting its image limit. */
   limitedUntil?: number;
+  signedOut?: boolean;
 }
 
 export interface BEIAccountInfo {
@@ -142,6 +143,8 @@ export interface BEIAccountInfo {
   email: string;
   name?: string;
   tier?: 'free' | 'advanced' | 'pro' | 'workspace';
+  /** The Google session expired or was logged out; the extension skips this slot. */
+  signedOut?: boolean;
   capabilities?: {
     image: boolean;
     video: boolean;
@@ -325,6 +328,7 @@ export class BEIBridgeServer {
               email: email || this.knownAccounts[idx].email,
               name: (acc.name && !acc.name.includes('example.com')) ? acc.name : (email || this.knownAccounts[idx].name),
               tier: acc.tier || this.knownAccounts[idx].tier || 'free',
+              signedOut: Boolean(acc.signedOut),
               capabilities: acc.capabilities || this.knownAccounts[idx].capabilities || { image: true, video: acc.tier === 'advanced', music: true, text: true }
             };
           } else {
@@ -333,6 +337,7 @@ export class BEIBridgeServer {
               email,
               name: (acc.name && !acc.name.includes('example.com')) ? acc.name : (email || `Account ${acc.slot + 1}`),
               tier: acc.tier || 'free',
+              signedOut: Boolean(acc.signedOut),
               capabilities: acc.capabilities || { image: true, video: acc.tier === 'advanced', music: true, text: true }
             });
           }

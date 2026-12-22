@@ -1012,7 +1012,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     else if (name === "mythic_status") {
       const status = await checkMythicStatus();
       const accountsList = status.accounts && status.accounts.length > 0
-        ? status.accounts.map(a => `• Slot ${a.slot}: ${a.email || 'Google Account'}`).join('\n')
+        ? status.accounts.map(a => `• Slot ${a.slot}: ${a.email || 'Google Account'}${a.signedOut ? ' - SIGNED OUT (skipped; ask the user to log in again)' : ''}`).join('\n')
         : '• No accounts discovered yet in Chrome';
       const tabsList = status.tabs && status.tabs.length > 0
         ? status.tabs.map(t => `• Tab #${t.tabId} (${t.target}): ${t.title || t.url} [${t.email || 'Active'}]`).join('\n')
@@ -1187,7 +1187,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       text += `• Active Jobs Count: ${settings.activeJobsCount}\n\n`;
       text += `Connected Accounts (${settings.accounts?.length || 0}):\n`;
       (settings.accounts || []).forEach((acc: any) => {
-        text += `  - Slot ${acc.slot}: ${acc.email} (${acc.tier || 'tier unknown'})\n`;
+        text += `  - Slot ${acc.slot}: ${acc.email} (${acc.tier || 'tier unknown'})${acc.signedOut ? ' - SIGNED OUT, skipped' : ''}\n`;
       });
       text += `\nConnected Browser Tabs (${settings.tabs?.length || 0}):\n`;
       (settings.tabs || []).forEach((tab: any) => {

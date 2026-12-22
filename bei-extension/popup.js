@@ -86,13 +86,13 @@ async function updateTabs() {
     }
 
     const tabs = resp.tabs || [];
-    const geminiTab = tabs.find(t => t.target === 'gemini');
+    const geminiTab = tabs.find(t => t.target === 'gemini' && !t.signedOut) || tabs.find(t => t.target === 'gemini');
     const chatgptTab = tabs.find(t => t.target === 'chatgpt');
     const accounts = resp.accounts || [];
 
     if (geminiTab) {
-      geminiStatus.textContent = 'Active (Ready)';
-      geminiStatus.className = 'target-status status-online';
+      geminiStatus.textContent = geminiTab.signedOut ? 'Signed out' : 'Active (Ready)';
+      geminiStatus.className = `target-status ${geminiTab.signedOut ? 'status-offline' : 'status-online'}`;
       const email = geminiTab.email || (accounts.find(a => a.slot === (geminiTab.accountSlot || 0))?.email);
       if (email) {
         geminiEmail.textContent = `📧 ${email}`;
@@ -102,11 +102,16 @@ async function updateTabs() {
         geminiEmail.className = 'account-email font-mono text-slate-400';
       }
     } else {
-      const defaultAcc = accounts[0];
+      const defaultAcc = accounts.find(a => !a.signedOut);
       geminiStatus.textContent = 'Not Open';
       geminiStatus.className = 'target-status status-offline';
       geminiEmail.textContent = defaultAcc?.email ? `📧 ${defaultAcc.email} (Opens on generate)` : 'Auto-opens in background on generate';
       geminiEmail.className = 'account-email font-mono text-slate-400';
+    }
+
+    const signedOut = accounts.filter(a => a.signedOut);
+    if (signedOut.length) {
+      geminiEmail.textContent += ` | Signed out: ${signedOut.map(a => `slot ${a.slot}${a.email ? ` ${a.email}` : ''}`).join(', ')}`;
     }
 
     if (chatgptTab) {

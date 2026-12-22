@@ -2308,6 +2308,22 @@
       }
     }
 
+    // Signed-out page: the input box still works, but there is no account behind it. Don't send.
+    const stopIfSignedOut = () => {
+      if (getGeminiAuthState() !== 'signed_out') return false;
+      clearComposer();
+      activeRunningJobId = null;
+      if (keepAlivePort) keepAlivePort.disconnect();
+      try {
+        chrome.runtime.sendMessage({
+          type: 'GENERATION_FAILED',
+          data: { jobId, error: 'Google account is signed out on this tab. Prompt was not sent.', signedOut: true, reason: 'signed_out' }
+        });
+      } catch (e) {}
+      return true;
+    };
+    if (stopIfSignedOut()) return;
+
     // The account is out of image quota: Gemini shows a banner above the input box. Don't send.
     const limitBanner = findComposerLimitBanner();
     if (limitBanner) {
@@ -2600,6 +2616,7 @@
         return;
       }
     }
+    if (stopIfSignedOut()) return;
     if (sendBtn) {
       console.log('ðŸš€ [MythicFrame BEI] Send button found and clicked!');
       sendBtn.click();
@@ -3371,6 +3388,23 @@
     return "";
   }
 
+  /**
+   * 'signed_out' | 'signed_in' | 'unknown', independent of the page language. A signed-out Gemini page
+   * still has a working input box, so only the Google bar tells: it links to ServiceLogin instead of the account.
+   * 'unknown' (still loading, markup changed) must never disable an account.
+   */
+  function getGeminiAuthState() {
+    try {
+      const signIn = Array.from(document.querySelectorAll('a[href*="accounts.google.com/ServiceLogin"]')).some(a =>
+        /[?&]continue=https?(:|%3A)(\/|%2F){2}gemini\.google\.com/i.test(a.getAttribute('href') || '') &&
+        !a.closest('model-response, user-query, message-content'));
+      const account = document.querySelector('a[href*="accounts.google.com/SignOutOptions"]');
+      if (signIn && !account) return 'signed_out';
+      if (account || extractGoogleAccountEmail()) return 'signed_in';
+    } catch (e) {}
+    return 'unknown';
+  }
+
   async function executeTextPrompt(jobId, prompt, timeoutSeconds = 60, images = []) {
     let keepAlivePort = null;
     try {
@@ -3492,6 +3526,11 @@
   const messageListener = (request, sender, sendResponse) => {
     if (request.action === 'PING') {
       sendResponse({ pong: true, success: true });
+      return true;
+    }
+
+    if (request.action === 'GET_AUTH_STATE') {
+      sendResponse({ authState: getGeminiAuthState(), loadedAt: performance.timeOrigin });
       return true;
     }
 
@@ -4043,8 +4082,13 @@
   // Proactively extract and announce logged-in email to background worker
   function announceTabEmail() {
     try {
-      const email = extractGoogleAccountEmail();
       const slot = protocol.extractGeminiAccountSlot(window.location.href);
+      const authState = getGeminiAuthState();
+      if (authState !== 'unknown' && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage({ type: 'TAB_AUTH_STATE', data: { accountSlot: slot, authState, loadedAt: performance.timeOrigin } }, () => { void chrome.runtime.lastError; });
+      }
+      if (authState === 'signed_out') return;
+      const email = extractGoogleAccountEmail();
       if (email && !isSystemEmail(email) && chrome.runtime && chrome.runtime.sendMessage) {
         const tierInfo = extractAccountTierAndCapabilities();
         chrome.runtime.sendMessage({

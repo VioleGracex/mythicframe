@@ -20,6 +20,7 @@ export interface BEIAccountInfo {
   email: string;
   name?: string;
   tier?: 'free' | 'pro';
+  signedOut?: boolean;
 }
 
 export interface MythicEngineStatus {

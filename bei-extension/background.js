@@ -166,6 +166,7 @@ function markSlotExhausted(target, slot, info = {}) {
 
 /** The account produced an image: drop its active limit (it was wrong or has reset). */
 function clearLimitOnSuccess(target, slot) {
+  if (target === 'gemini') applySlotAuth(slot, 'signed_in');
   const key = limitKey(target, slot);
   const e = accountLimits.get(key);
   if (!e || e.until <= Date.now()) return;
@@ -269,8 +270,133 @@ function pushTabsList() {
   }).catch(() => {});
 }
 
+// ─── SIGNED-OUT ACCOUNTS ───
+// Stored on the account record (signedOut, authAt), so it survives restarts and reaches the bridge.
+function isSlotSignedOut(slot) {
+  return Boolean(knownGoogleAccounts.get(slot)?.signedOut);
+}
+
+/**
+ * Records what a Gemini page showed for a slot. `at` is when that page was loaded: an older tab must not
+ * overrule a newer one (a stale tab keeps its old look after a login or logout elsewhere).
+ */
+function applySlotAuth(slot, authState, at = Date.now()) {
+  if (authState !== 'signed_out' && authState !== 'signed_in') return;
+  const prev = knownGoogleAccounts.get(slot);
+  if (prev && prev.authAt && at < prev.authAt) return;
+  const signedOut = authState === 'signed_out';
+  if (!prev && !signedOut) return; // the email report creates the record
+  const changed = Boolean(prev?.signedOut) !== signedOut;
+  knownGoogleAccounts.set(slot, { ...(prev || { slot, email: '', name: '', tier: 'unknown' }), signedOut, authAt: at });
+  if (!changed) return;
+  persistKnownAccounts();
+  emitAuditLog(signedOut ? 'ACCOUNT_SIGNED_OUT' : 'ACCOUNT_SIGNED_IN', signedOut
+    ? `${describeSlot(slot)} is signed out; skipped until it is logged in again`
+    : `${describeSlot(slot)} is signed in again`, { target: 'gemini', accountSlot: slot, email: maskEmail(prev?.email) });
+  pushTabsList();
+}
+
+function describeSlot(slot) {
+  const email = knownGoogleAccounts.get(slot)?.email;
+  return `slot ${slot}${email ? ` (${maskEmail(email)})` : ''}`;
+}
+
+function signedOutMessage(slot) {
+  return `Google account on ${describeSlot(slot)} is signed out; log in again at https://gemini.google.com/u/${slot}/app`;
+}
+
+/** Reads the sign-in state from the tab itself and records it. Returns 'signed_out' | 'signed_in' | 'unknown'. */
+async function checkTabAuth(tabId, slot) {
+  const resp = await new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), 1500);
+    try {
+      chrome.tabs.sendMessage(tabId, { action: 'GET_AUTH_STATE' }, (r) => {
+        clearTimeout(timer);
+        resolve(chrome.runtime.lastError ? null : r);
+      });
+    } catch (e) { clearTimeout(timer); resolve(null); }
+  });
+  const state = resp?.authState || 'unknown';
+  applySlotAuth(slot, state, resp?.loadedAt);
+  return state;
+}
+
+/** Same check for a tab that is about to run a job. Reloads a stale signed-out page once before believing it. */
+async function isWorkerTabSignedOut(tabId, slot) {
+  const redirected = async () => {
+    try { return /^https:\/\/accounts\.google\.com\//i.test((await chrome.tabs.get(tabId)).url || ''); } catch (e) { return false; }
+  };
+  if (await redirected()) { applySlotAuth(slot, 'signed_out'); return true; }
+  if (await checkTabAuth(tabId, slot) !== 'signed_out') return false;
+  if (isSlotSignedOut(slot)) return true;
+  // A newer page showed this account signed in, so this tab is just old.
+  try {
+    await chrome.tabs.reload(tabId);
+    await waitForTabReady(tabId, 15000);
+    await ensureContentScriptInjected(tabId, 'gemini');
+  } catch (e) {}
+  if (await redirected()) { applySlotAuth(slot, 'signed_out'); return true; }
+  return await checkTabAuth(tabId, slot) === 'signed_out';
+}
+
+/** Tab for a text/editor job on a signed-in account; moves to another account when canSwitch. */
+async function findSignedInTab(target, slot, tabMode, bringTabToFront, canSwitch) {
+  let s = slot;
+  // Every signed-out slot gets marked and is never offered again, so this ends.
+  for (;;) {
+    if (target !== 'gemini') return { tabId: await findOrCreateTab(target, s, tabMode, bringTabToFront, 'same_chat'), slot: s };
+    if (!isSlotSignedOut(s)) {
+      const tabId = await findOrCreateTab(target, s, tabMode, bringTabToFront, 'same_chat');
+      if (!tabId || !(await isWorkerTabSignedOut(tabId, s))) return { tabId, slot: s };
+      applySlotAuth(s, 'signed_out');
+    }
+    const next = canSwitch ? chooseGeminiAccount(s, 'single', s) : null;
+    if (!next) throw new Error(signedOutMessage(s));
+    s = next.slot;
+  }
+}
+
+/** Moves a job off a signed-out account, or fails it with the reason. */
+function moveJobOffSignedOutSlot(job, slot) {
+  const choice = job.allowReroute === false ? null : chooseGeminiAccount(slot, job.dispatchMode, slot, job.allowedSlots);
+  if (!choice) {
+    const why = job.allowReroute === false ? 'Rerouting is off for this job.'
+      : (job.allowedSlots?.length ? 'No other allowed account is available.' : allLimitedMessage('gemini'));
+    sendToBridge({ type: 'GENERATION_FAILED', data: { jobId: job.jobId, error: `${signedOutMessage(slot)}. Prompt was not sent. ${why}` } });
+    return;
+  }
+  emitAuditLog('JOB_REROUTED_SIGNED_OUT', `Job ${job.jobId}: ${describeSlot(slot)} is signed out; moving to slot ${choice.slot} (${choice.reason})`, {
+    jobId: job.jobId, target: 'gemini', accountSlot: choice.slot, email: maskEmail(knownGoogleAccounts.get(choice.slot)?.email)
+  });
+  sendToBridge({ type: 'GENERATION_PROGRESS', data: { jobId: job.jobId, step: 'rerouted', detail: `Account on slot ${slot} is signed out. Using slot ${choice.slot}...`, timestamp: Date.now() } });
+  routeJobToTab({ ...job, accountSlot: choice.slot }).catch(err => {
+    sendToBridge({ type: 'GENERATION_FAILED', data: { jobId: job.jobId, error: `${signedOutMessage(slot)} (moving to another account failed: ${err.message || err})` } });
+  });
+}
+
+/** Moves every job still queued for a signed-out slot. */
+function moveQueueOffSignedOutSlot(slot) {
+  const moved = [];
+  for (const [tabId, q] of tabQueues.entries()) {
+    const keep = q.filter(j => !(j.target === 'gemini' && j.accountSlot === slot));
+    if (keep.length === q.length) continue;
+    moved.push(...q.filter(j => !keep.includes(j)));
+    tabQueues.set(tabId, keep);
+  }
+  moved.forEach(j => moveJobOffSignedOutSlot(j, slot));
+}
+
 function allLimitedMessage(target) {
   const soon = soonestLimitReset(target);
+  if (target === 'gemini') {
+    const usable = Array.from(knownGoogleAccounts.values()).filter(a => a && a.email && !isEmailBlocked(a.email));
+    const out = usable.filter(a => a.signedOut);
+    if (out.length) {
+      const list = `Signed out, log in again: ${out.map(a => describeSlot(a.slot)).join(', ')}.`;
+      return out.length === usable.length ? `No Gemini account is signed in. ${list}`
+        : `All signed-in Gemini accounts are at their image limit${soon ? ` (earliest reset in ${formatDuration(soon - Date.now())})` : ''}. ${list}`;
+    }
+  }
   return `All ${target === 'gemini' ? 'Gemini' : target} accounts are at their image limit${soon ? ` (earliest reset in ${formatDuration(soon - Date.now())})` : ''}.`;
 }
 
@@ -420,10 +546,10 @@ function applyTierOverrides(proEmails, tierOverrides) {
  * Pro-first account choice for Gemini. Order:
  *   1. idle Pro account   2. busy Pro account (queues on its own tab)
  *   3. idle unknown-tier  4. idle Free   5. busy unknown / Free
- * Exhausted (quota) slots are skipped. Ties follow the Settings priority order, then the hinted slot.
+ * Signed-out and exhausted (quota) slots are skipped. Ties follow the Settings priority order, then the hinted slot.
  * Returns { slot, reason } or null when no account is known.
  */
-function chooseGeminiAccount(hintSlot, dispatchMode, excludeSlot) {
+function chooseGeminiAccount(hintSlot, dispatchMode, excludeSlot, onlySlots) {
   const accounts = Array.from(knownGoogleAccounts.values()).filter(a => a && typeof a.slot === 'number' && a.email && !isEmailBlocked(a.email));
   if (accounts.length === 0) return null;
   const order = lastAccountPriorityOrder.length ? lastAccountPriorityOrder : [];
@@ -432,7 +558,8 @@ function chooseGeminiAccount(hintSlot, dispatchMode, excludeSlot) {
     return i === -1 ? 100 + slot : i;
   };
   const tierRank = { pro: 0, unknown: 1, free: 2 };
-  const healthy = accounts.filter(a => !isSlotExhausted('gemini', a.slot) && a.slot !== excludeSlot);
+  const healthy = accounts.filter(a => !a.signedOut && !isSlotExhausted('gemini', a.slot) && a.slot !== excludeSlot &&
+    (!Array.isArray(onlySlots) || onlySlots.length === 0 || onlySlots.includes(a.slot)));
   if (healthy.length === 0) return null;
   const scored = healthy.map(a => {
     const tier = getAccountTier(a);
@@ -709,9 +836,9 @@ async function scanGoogleAccounts() {
     await discoverTabs();
 
     // 2. Probe unknown slots 0 through 5
-    const slots = [0, 1];
+    const slots = Array.from(new Set([0, 1, ...Array.from(knownGoogleAccounts.keys()).filter(isSlotSignedOut)]));
     for (const slot of slots) {
-      if (knownGoogleAccounts.has(slot) && knownGoogleAccounts.get(slot).email) {
+      if (knownGoogleAccounts.has(slot) && knownGoogleAccounts.get(slot).email && !isSlotSignedOut(slot)) {
         continue; // Already identified!
       }
 
@@ -810,7 +937,8 @@ async function refreshGoogleAccountsList(force = false) {
             email = acc.email || acc.user_email || "";
             name = acc.name || acc.display_name || "";
           }
-          if (email && !isSystemEmail(email)) {
+          // This list can still include expired sessions: it must not revive a signed-out slot.
+          if (email && !isSystemEmail(email) && !isSlotSignedOut(idx)) {
             upsertAccount(idx, { slot: idx, email, name });
           }
         });
@@ -1004,6 +1132,11 @@ function updateBadge(connected) {
  * Extracts active account email from a tab using message, DOM execution, or session mapping
  */
 async function extractTabEmail(tabId, target, accountSlot = 0) {
+  // Checked before the cache: a signed-out page must not report the remembered email.
+  if (target === 'gemini' && await checkTabAuth(tabId, accountSlot) === 'signed_out') {
+    tabEmailsCache.delete(tabId);
+    return "";
+  }
   if (tabEmailsCache.has(tabId) && tabEmailsCache.get(tabId)) {
     return tabEmailsCache.get(tabId);
   }
@@ -1138,7 +1271,7 @@ async function extractTabEmail(tabId, target, accountSlot = 0) {
   } catch (e) {}
 
   // 3. Fallback to Google Accounts session list for this slot
-  if (target === "gemini" && knownGoogleAccounts.has(accountSlot)) {
+  if (target === "gemini" && knownGoogleAccounts.has(accountSlot) && !isSlotSignedOut(accountSlot)) {
     const acc = knownGoogleAccounts.get(accountSlot);
     if (acc && acc.email) {
       tabEmailsCache.set(tabId, acc.email);
@@ -1199,6 +1332,7 @@ async function discoverTabsUncached() {
           email: email || (knownGoogleAccounts.get(slot)?.email) || undefined,
           tier: getAccountTier(knownGoogleAccounts.get(slot)),
           limitedUntil: getSlotLimitUntil('gemini', slot) || undefined,
+          signedOut: isSlotSignedOut(slot),
           chatName,
           title: tab.title || "Gemini Web",
           active: tab.active
@@ -2475,6 +2609,13 @@ async function processTabQueue(tabId) {
   } catch (err) {
     tabStarting.delete(tabId);
     const wasCancelled = cancelledJobIds.has(job.jobId);
+    if (err.signedOut && !wasCancelled) {
+      releaseTab(tabId);
+      moveQueueOffSignedOutSlot(job.accountSlot);
+      setTimeout(() => processTabQueue(tabId), 200);
+      moveJobOffSignedOutSlot(job, job.accountSlot);
+      return;
+    }
     if (activeJobs.has(job.jobId)) {
       finishJob(job.jobId, wasCancelled ? 'user_cancelled' : 'failed', err.message || String(err));
     } else {
@@ -2570,6 +2711,11 @@ async function startJobOnTab(job, tabId) {
   await prepareWorkerTab(tab, target, accountSlot, chatMode, tabMode, bringTabToFront);
   if (cancelledJobIds.has(jobId)) throw new Error('Job was cancelled before it started');
 
+  if (target === 'gemini' && await isWorkerTabSignedOut(tabId, accountSlot)) {
+    applySlotAuth(accountSlot, 'signed_out');
+    throw Object.assign(new Error(signedOutMessage(accountSlot)), { signedOut: true });
+  }
+
   if (!tabEmailsCache.get(tabId)) {
     try { await extractTabEmail(tabId, target, accountSlot); } catch (e) {}
   }
@@ -2580,7 +2726,7 @@ async function startJobOnTab(job, tabId) {
     resolution: job.resolution, format: job.format,
     projectId, chatMode, chatReason, receivedAt: job.receivedAt, startedAt: Date.now(),
     source, deadline: job.deadline, tabSessionId: job.tabSessionId, chatSessionMode: job.chatSessionMode, mode: job.mode || 'image',
-    limitRerouted: Boolean(job.limitRerouted)
+    limitRerouted: Boolean(job.limitRerouted), allowReroute: job.allowReroute, allowedSlots: job.allowedSlots
   });
   persistSessionJobs();
   noteChatTurn(tabId, job, chatMode);
@@ -2940,6 +3086,12 @@ async function handleBridgeCommand(msg) {
         routeReason = `requested slot ${parsedSlot} (${maskEmail(acc.email)})`;
       }
     }
+    if (pinnedByEmail && target === 'gemini' && isSlotSignedOut(parsedSlot)) {
+      emitAuditLog('ACCOUNT_SKIPPED_SIGNED_OUT', `Job ${jobId}: requested account on ${describeSlot(parsedSlot)} is signed out; using the next best account`, {
+        jobId, target, accountSlot: parsedSlot, email: maskEmail(knownGoogleAccounts.get(parsedSlot)?.email)
+      });
+      pinnedByEmail = false;
+    }
     if (pinnedByEmail && target === 'gemini' && isSlotExhausted('gemini', parsedSlot) && isSlotLimitGuessed('gemini', parsedSlot)) {
       // The limit is only our guess: the caller asked for this account, so try it. Success clears
       // the limit; a real limit reply re-marks it with Gemini's reset time.
@@ -2985,15 +3137,19 @@ async function handleBridgeCommand(msg) {
     // Caller restricted which accounts may be used (allowedSlots): never route outside that list.
     const allowedSlots = Array.isArray(data.allowedSlots) && data.allowedSlots.length ? data.allowedSlots : null;
     if (allowedSlots && !allowedSlots.includes(parsedSlot)) {
-      const alt = allowedSlots.find(s => !isSlotBlocked(s) && !isSlotExhausted(target, s));
+      const alt = allowedSlots.find(s => !isSlotBlocked(s) && !isSlotExhausted(target, s) && !(target === 'gemini' && isSlotSignedOut(s)));
       if (alt === undefined) {
-        const msg = `No allowed account is available (allowedSlots: ${allowedSlots.join(', ')}; blocked or at their limit). Not using other accounts (not in allowedSlots).`;
+        const msg = `No allowed account is available (allowedSlots: ${allowedSlots.join(', ')}; blocked, signed out or at their limit). Not using other accounts (not in allowedSlots).`;
         emitAuditLog('ACCOUNT_BLOCKED', `Job ${jobId}: ${msg}`, { jobId, target });
         sendToBridge({ type: "GENERATION_FAILED", data: { jobId, error: msg } });
         return;
       }
       routeReason = `restricted to allowedSlots [${allowedSlots.join(', ')}]`;
       parsedSlot = alt;
+    }
+    if (target === 'gemini' && isSlotSignedOut(parsedSlot)) {
+      sendToBridge({ type: "GENERATION_FAILED", data: { jobId, error: signedOutMessage(parsedSlot) } });
+      return;
     }
     if (target === 'gemini') {
       const chosen = knownGoogleAccounts.get(parsedSlot);
@@ -3057,7 +3213,8 @@ async function handleBridgeCommand(msg) {
 
     let tabId = null;
     try {
-      tabId = await findOrCreateTab(target, parsedSlot, tabMode, bringTabToFront, 'same_chat');
+      // Without an image the edit targets this account's open chat, so another account can't do it.
+      ({ tabId, slot: parsedSlot } = await findSignedInTab(target, parsedSlot, tabMode, bringTabToFront, images.length > 0));
       if (!tabId) throw new Error(`No browser tab found for ${target} slot ${parsedSlot}`);
 
       lockTab(tabId);
@@ -3095,7 +3252,7 @@ async function handleBridgeCommand(msg) {
     let tabId = null;
     try {
       // In text mode, reuse current active tab
-      tabId = await findOrCreateTab(target, parsedSlot, tabMode, bringTabToFront, 'same_chat');
+      ({ tabId, slot: parsedSlot } = await findSignedInTab(target, parsedSlot, tabMode, bringTabToFront, true));
       if (!tabId) throw new Error(`No browser tab found for ${target} slot ${parsedSlot}`);
 
       lockTab(tabId);
@@ -3591,6 +3748,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
       } catch (e) {}
     }
+    if (message.data.signedOut && activeJobs.has(jobId)) {
+      const job = finishJob(jobId, 'failed', error);
+      const slot = job.accountSlot ?? 0;
+      applySlotAuth(slot, 'signed_out');
+      moveQueueOffSignedOutSlot(slot);
+      moveJobOffSignedOutSlot(buildRerouteJob(job, jobId, slot), slot);
+      sendResponse({ ack: true });
+      return true;
+    }
     const rateLimited = Boolean(isRateLimited || /quota|limit reached|limit resets|rate limit/i.test(error || ''));
     const job = finishJob(jobId, rateLimited ? 'rate_limited' : 'failed', error);
 
@@ -3660,6 +3826,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         data: { jobId, error: finalError }
       }));
     }
+    sendResponse({ ack: true });
+    return true;
+  }
+
+  if (message.type === "TAB_AUTH_STATE") {
+    const { accountSlot, authState, loadedAt } = message.data || {};
+    if (authState === 'signed_out' && sender?.tab?.id) tabEmailsCache.delete(sender.tab.id);
+    if (typeof accountSlot === 'number') applySlotAuth(accountSlot, authState, loadedAt);
     sendResponse({ ack: true });
     return true;
   }

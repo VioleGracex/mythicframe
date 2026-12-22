@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.9.7] — 2026-12-22
+
+### Added (signed-out Google accounts)
+- The extension recognises a signed-out Gemini page in any language (Google's sign-in link instead of the account button) and never sends a prompt from it.
+- A signed-out slot is marked, remembered across browser restarts and skipped by account selection, even when it was requested. Its running and queued jobs move to another account, within `allowedSlots` / `allowReroute`. The mark clears when the slot shows a signed-in page again.
+- The popup, `mythic_status` and `mythic_get_settings` show which slots are signed out; errors name them.
+
+### Fixed
+- A signed-out page reported the email remembered for its slot, so it kept receiving jobs.
+- `allowedSlots` and `allowReroute` were lost once a job started, so a retry could use an account outside the list.
+
 ## [1.9.5] — 2026-12-20
 
 ### Fixed (reference images silently dropped)
