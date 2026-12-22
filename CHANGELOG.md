@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.0.0] — 2026-12-23
+
+### Added (transparent PNGs from the MCP)
+- New MCP tool `mythic_heal_cutout`: turns a picture on a flat green, blue or magenta background into a transparent PNG, takes the color fringe off the edge, repairs broken outlines, and returns edge scores with a proof sheet. The original is never overwritten.
+- The `cutout-edge-healing` skill ships with the project in `.gemini/skills`. The tool needs Python 3 with `numpy`, `scipy` and `opencv-python`.
+- The generation result, the AI manual and the `mf-bei` and `mf-gen` skills tell the AI to run it after each cutout.
+
+### Fixed
+- The Gemini copies of `mf-bei` and `mf-gen` were missing the key color rules from 1.9.9.
+
 ## [1.9.9] — 2026-12-23
 
 ### Added (automatic key color for cutouts)

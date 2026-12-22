@@ -21,6 +21,7 @@ WHICH TOOL
 - prepare_* tools: build a prompt only. Pass their output to mythic_bei_generate with rawPrompt: true, plus the reference images in `images`.
 - mythic_bei_chat: ask Gemini a question, optionally about images.
 - mythic_bei_editor_action: local edits of one image (isolate, brush edit, recolor, cutout).
+- mythic_heal_cutout: turns a picture on a flat green, blue or magenta background into a clean transparent PNG, or repairs an existing cutout. Runs on this computer.
 - mythic_status first. If the server is offline: mythic_launch_server. Restart only with mythic_restart_server (it refuses while jobs are running).
 
 TRANSPARENT IMAGES (cutouts)
@@ -28,7 +29,11 @@ TRANSPARENT IMAGES (cutouts)
 - The rule: green by default; blue when the subject has large gold, orange or yellow areas; magenta when it has green ones. With references the colors are measured in the pictures, otherwise read from the color words in the prompt.
 - White is not picked automatically: it merges with silver, white hair, bone and fur.
 - Only when the user asks for a color: name it in the prompt ("on a white background") or pass keyColor: "green" | "blue" | "magenta" | "white" | "#RRGGBB". That choice is used as is.
-- The saved file still has the colored background; it is removed in the web app or another tool. Show the user any WARNING about colors that clash.
+- The saved file still has the colored background. Right after the generation, call mythic_heal_cutout with image: "<the saved file>" (key "auto"). It writes <name>_cutout.png and <name>_cutout_proof.png next to the original.
+- Then look at the cutout and the proof sheet. A score over the limit is a WARNING, and passing scores do not prove it is right: very thin lines (bowstrings, single hairs) can disappear. Tell the user what you see.
+- Skip the healing for scenes, glow, smoke, fire and glass, or when the user wants to keep the background. White or custom key colors are not supported by it.
+- It needs Python 3 with numpy, scipy and opencv-python; if they are missing, the error gives the install command.
+- Show the user any WARNING about colors that clash.
 
 CHAT MODE (chatSessionMode)
 - same_chat: the next variation of the same character or scene (default).

@@ -46,6 +46,10 @@ If the user didn't specify an engine, or if neither is immediately configured, u
 2. Provide a clickable markdown link: `[filename](file:///...)`.
 3. Report engine used, download quality, and generation time.
 
+## Transparent images (cutouts)
+- Subject to be cut out (character, prop, sprite): pass `transparentBackground: true`. MythicFrame then picks the background color that is easiest to remove: green by default, blue for gold or yellow subjects, magenta for green ones. Do not name a background color in the prompt and do not set `keyColor` unless the user asked for a color. Report the `Key color:` line of the result (color and reason).
+- Then call `mythic_heal_cutout` with the saved image: it writes the transparent PNG and a proof sheet. Look at both, and report its warnings and any thin line that went missing.
+
 <!-- mf-references:start -->
 ## Reference images (never skip)
 - Pass every reference image in `images`: an array of absolute file paths, one per image (`images[0]` is the main subject). That exact name only: `referenceImages`, `references`, `refs` and the like are wrong.

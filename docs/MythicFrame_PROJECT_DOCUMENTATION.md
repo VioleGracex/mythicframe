@@ -368,6 +368,7 @@ Output: Crisp PNG with True Alpha Channel
 ```
 
 - **Automatic key color**: The backdrop is chosen per subject from the reference images or the prompt: green by default, blue for gold or yellow subjects, magenta for green ones. A color picked in the panel or named in the prompt is always used as is.
+- **Edge healing (MCP)**: `mythic_heal_cutout` runs the scripts of the `cutout-edge-healing` skill (`.gemini/skills/cutout-edge-healing`) and writes a transparent PNG plus a proof sheet. The web app still uses its own remover.
 - **Exterior BFS**: Floods inward from canvas borders. If a character has pink eyes or gems, they won't be erased by a magenta chroma key because they aren't connected to the exterior.
 - **Signed Distance Field (SDF)**: Generates a soft alpha transition along complex boundaries like hair and feathers.
 - **Decontamination (Defringing)**: Mathematically subtracts the chroma key color from edge pixels. Semi-transparent hair turns natural instead of keeping a colored outline.

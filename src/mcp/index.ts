@@ -22,6 +22,7 @@ import { GameContext, BackgroundConfig, MapGridConfig, PoseData } from "../types
 import { ART_STYLES } from "../constants/artStyles.js";
 import { MCP_MANUAL } from "./manual.js";
 import { keyColors, KeyColorChoice } from "../utils/keyColor.js";
+import { healCutout, HEAL_KEYS } from "./healCutout.js";
 
 // Where MythicFrame is installed (outputs/, package.json). Not the caller's project.
 const mythicRoot = (): string => process.env.MYTHICFRAME_ROOT ||
@@ -686,6 +687,25 @@ function getToolList(): { tools: any[] } {
           },
           required: ["action"]
         }
+      },
+      {
+        name: "mythic_heal_cutout",
+        description: "Turns a picture on a flat green, blue or magenta background into a clean transparent PNG: removes the background, takes the color fringe off the edge, repairs broken outlines, then scores the edge and draws a proof sheet. Run it on every image made with transparentBackground: true. Also repairs an existing cutout. Local (needs Python), a few seconds; the original is never changed.",
+        inputSchema: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            image: { type: "string", description: "Path of the image. Use the original with the colored background when it exists; it heals better than a finished cutout." },
+            key: { type: "string", enum: HEAL_KEYS, description: "Background color. 'auto' (default) reads it from the picture. For an already transparent image: the color that was removed, or 'none' if unknown." },
+            output: { type: "string", description: "Path of the new .png (default: <image>_cutout.png next to the original). Existing files are never overwritten." },
+            height: { type: "number", description: "Final height in pixels (default: keep the size). Set the game size here instead of resizing later." },
+            trim: { type: "boolean", description: "Crop empty space at the left, right and top" },
+            line: { type: "number", minimum: 0, maximum: 1, description: "Smoothing along the outline (default 0.8). 0 for pixel art or rough brush edges." },
+            band: { type: "number", minimum: 1, maximum: 8, description: "Depth in pixels where edge color is corrected (default 3). 4 for soft or compressed art, 2 if colored trim on the edge loses its color." },
+            islands: { type: "number", minimum: 0, description: "Loose bits smaller than this many pixels are deleted (default 60). Lower it for small floating shards." }
+          },
+          required: ["image"]
+        }
       }
     ],
   };
@@ -889,7 +909,7 @@ async function runBEIGeneration(args: any, prompt: string, wantTransparent: bool
     meta.email ? `Account: ${meta.email}${meta.tier ? ` (${meta.tier})` : ''}` : '',
     `Quality: ${args.quality || 'ultra_original'}`,
     `Aspect Ratio: ${validateAspectRatio(args.aspectRatio)}`,
-    key ? `Key color: ${keyColors.describe(key.hex)}, because: ${key.reason}. The background is still in the file; remove this color to get transparency.` : '',
+    key ? `Key color: ${keyColors.describe(key.hex)}, because: ${key.reason}. The background is still in the file.${/^(GREEN|BLUE|MAGENTA) /.test(keyColors.describe(key.hex)) ? ' Next step: call mythic_heal_cutout with this image to get the transparent PNG.' : ' Automatic removal (mythic_heal_cutout) only handles green, blue and magenta.'}` : '',
     '',
     `Please embed this image for the user, AND provide a clickable markdown link [${fileName}](file:///${formattedPath}) so they can easily open it!`
   ];
@@ -1258,6 +1278,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           isError: true
         };
       }
+    }
+    else if (name === "mythic_heal_cutout") {
+      return { content: [{ type: "text", text: await healCutout(mythicRoot(), args) }] };
     }
     else if (name === "mythic_bei_chat") {
       const prompt = args.prompt;

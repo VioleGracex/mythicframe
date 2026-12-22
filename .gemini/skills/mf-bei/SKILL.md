@@ -49,6 +49,10 @@ When `mythic_bei_generate` returns the local file path:
 - **Fast Default (`mythic_bei_generate`)**: ~10–25s, $0 API cost. Supports Nano Banana 3 prompt features (HEX color codes like `#9333EA`, explicit font names, and `chatSessionMode: 'same_chat'` multi-turn edits). Use this for 90% of generation and iteration tasks.
 - **Interactive Editor (`mythic_bei_editor_action`)**: ~35–90s+, $0 API cost. Opens Gemini Web's Nano Banana 3 editor (`Analyzing your image...` + toolbar) for surgical `isolate_object`, `brush_edit`, `split_layers`, `transparent_cutout`, or `recolor_hex` operations. Use only when localized pixel/layer control is needed without regenerating the whole scene.
 
+## Transparent images (cutouts)
+- Subject to be cut out (character, prop, sprite): pass `transparentBackground: true`. MythicFrame then picks the background color that is easiest to remove: green by default, blue for gold or yellow subjects, magenta for green ones. Do not name a background color in the prompt and do not set `keyColor` unless the user asked for a color. Report the `Key color:` line of the result (color and reason).
+- Then call `mythic_heal_cutout` with the saved image: it writes the transparent PNG and a proof sheet. Look at both, and report its warnings and any thin line that went missing.
+
 <!-- mf-references:start -->
 ## Reference images (never skip)
 - Pass every reference image in `images`: an array of absolute file paths, one per image (`images[0]` is the main subject). That exact name only: `referenceImages`, `references`, `refs` and the like are wrong.
