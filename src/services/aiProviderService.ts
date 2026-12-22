@@ -6,6 +6,7 @@ import { generatePollinationsImage, getPollinationsModel } from './pollinationsS
 import { trackApiCall, estimateModelCost } from './quotaTrackerService';
 import { generateWithBEI, checkBEIConnection } from './beiService';
 import { assembleFullMythicPrompt } from './promptTemplates';
+import { resolveKeyColor, keyColors, KeyColorChoice } from '../utils/keyColor';
 
 const PROVIDER_STORAGE_KEY = 'mythic_active_ai_provider';
 
@@ -52,6 +53,8 @@ export interface UnifiedGenerationParams {
   aspectRatio: AspectRatio;
   referenceAssets: ReferenceAsset[];
   bgConfig: BackgroundConfig;
+  /** Cutout background color and why; filled in by the provider dispatch. */
+  keyColorChoice?: KeyColorChoice;
   gameContext: GameContext;
   signal: AbortSignal;
   styleSnippet: string;
@@ -88,6 +91,8 @@ export const generateWithActiveProvider = async (
 
   try {
     let result: { image: string; metadata: any };
+    const key = await resolveKeyColor(params.bgConfig, params.prompt, (params.referenceAssets || []).map(r => r.url));
+    params = { ...params, bgConfig: key.bgConfig, keyColorChoice: key.choice };
 
     switch (provider) {
       case 'openai': {
@@ -215,6 +220,8 @@ export const editWithActiveProvider = async (
 
   try {
     let resultImage: string;
+    const key = await resolveKeyColor(params.bgConfig, params.prompt, [params.base64Image, ...(params.referenceAssets || []).map(r => r.url)]);
+    if (key.choice) params = { ...params, bgConfig: key.bgConfig, prompt: keyColors.applyToPrompt(params.prompt, key.choice.hex) };
 
     switch (provider) {
       case 'openai': {
@@ -245,6 +252,7 @@ export const editWithActiveProvider = async (
           aspectRatio: params.aspectRatio || '1:1',
           referenceAssets: params.referenceAssets || [],
           bgConfig: params.bgConfig || ({} as any),
+          keyColorChoice: key.choice,
           gameContext: params.gameContext || { setting: '', tone: '', visualConstraints: '' },
           signal: params.signal || new AbortController().signal,
           styleSnippet: '',

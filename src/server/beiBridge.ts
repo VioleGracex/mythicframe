@@ -1361,6 +1361,7 @@ export class BEIBridgeServer {
               chatId: (String(data.metadata?.chatUrl || data.chatUrl || data.metadata?.tabUrl || data.tabUrl || '').match(/\/app\/([a-zA-Z0-9_-]{8,})/) || [])[1] || null,
               srcUrl: data.metadata?.srcUrl,
               candidates: data.metadata?.candidates,
+              keyColor: data.metadata?.keyColor,
               retrievalMethod: payloadRecord?.retrievalMethod,
               imageFormat: isDataUri ? 'base64' : 'url'
             }
@@ -1670,6 +1671,8 @@ Tell the user which issue keeps happening and propose a code fix in MythicFrame 
             mode,
             // false = the extension must not append its Character Cutout directive (scenes, maps, UI)
             cutout: typeof payload.cutout === 'boolean' ? payload.cutout : undefined,
+            // Background color for cutouts: { keyColor?, text? } to choose from, or { hex, reason, ... } already chosen
+            keyColor: payload.keyColor && typeof payload.keyColor === 'object' ? payload.keyColor : undefined,
             tabSessionId,
             projectId,
             source,

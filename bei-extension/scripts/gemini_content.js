@@ -907,6 +907,8 @@
         composerChain: chain,
         composerRoot: info(root),
         composerButtons,
+        holdsFiles: composerHoldsFiles(),
+        attachments: getAttachmentChips().slice(0, 4).map(c => ({ chip: info(c), scope: info(getChipScope(c)), buttons: Array.from(getChipScope(c).querySelectorAll('button, [role="button"]')).map(info) })),
         overlayItems,
         respCustomTags,
         respMedia,
@@ -1004,8 +1006,9 @@
     if (newChat) add('new_chat_clean', /^(\/u\/\d+)?\/(app|image)\/?$/.test(window.location.pathname) && document.querySelectorAll('user-query').length === 0, 'bare /app or /image, no earlier messages', `${window.location.pathname}, ${document.querySelectorAll('user-query').length} messages`);
     const n = images ? images.length : 0;
     if (n > 0) {
+      if (countAttachedImages() > n) await removeDuplicateReferences(n);
       const found = countAttachedImages();
-      add('references', found >= n, n, found);
+      add('references', found === n, n, found);
       add('same_chat', !refChatPath || window.location.pathname === refChatPath, refChatPath, window.location.pathname);
     }
     const c = getComposerElement();
@@ -1035,6 +1038,9 @@
       }
       add(name, seen == null ? null : matches(seen), want, seen == null ? 'not readable' : seen);
     }
+    // Applying settings takes time: count again, the send click comes right after this.
+    const refs = items.find(i => i.name === 'references');
+    if (refs) { refs.seen = countAttachedImages(); refs.ok = refs.seen === n; }
     const failed = items.filter(i => i.ok === false);
     const summary = items.map(i => `${i.name}: ${i.ok === true ? 'OK' : i.ok === false ? 'FAIL' : 'unverified'} (want ${i.expected}, page ${i.seen})`).join('; ');
     return { ok: failed.length === 0, items, failed, summary };
@@ -1382,12 +1388,7 @@
       const now = Date.now();
       const elapsed = now - startTime;
 
-      // Heartbeat: keep bridge alive every 3 seconds even on slower networks (4 Mbps)
-      if (jobId && (now - lastProgressPing > 3000)) {
-        lastProgressPing = now;
-        const elapsedSec = Math.round(elapsed / 1000);
-        reportProgress(jobId, 'uploading_references', `Transmitting reference image to Google media servers (${elapsedSec}s)...`);
-      }
+      if (jobId && cancelledInPage.has(jobId)) return false;
 
       const composer = getComposerElement();
       const inputContainer = composer ? (composer.closest('.bottom-container, .input-area, .chat-input-container, form, main') || composer.parentElement || document.body) : document.body;
@@ -1395,10 +1396,6 @@
       // 1. Look for attachment preview chips inside the input area
       const chips = Array.from(inputContainer.querySelectorAll(
         '[data-test-id*="attachment"], [data-test-id*="file"], mat-chip, mat-chip-row, .attachment-card, [class*="attachment"], [class*="uploader-preview"], [class*="file-preview"], [class*="image-preview"], [class*="thumbnail-wrapper"], [class*="media-preview"], [class*="preview-item"], xap-file-preview, xap-media-preview'
-      )).filter(el => !el.closest('header, nav, [role="navigation"]'));
-
-      const removeButtons = Array.from(inputContainer.querySelectorAll(
-        'button[aria-label*="Remove" i], button[aria-label*="Clear" i], button[aria-label*="Delete" i], [aria-label*="remove attachment" i], [aria-label*="remove file" i], [aria-label*="remove image" i]'
       )).filter(el => !el.closest('header, nav, [role="navigation"]'));
 
       // 2. Check for active upload progress indicators ONLY within attachment chips or inputContainer
@@ -1413,6 +1410,11 @@
       const isUploading = progressIndicators.length > 0;
       if (isUploading) {
         lastProgressTime = now;
+        // Heartbeat only while an upload is visibly running, so the stall watchdog can still help a hidden tab.
+        if (jobId && (now - lastProgressPing > 3000)) {
+          lastProgressPing = now;
+          reportProgress(jobId, 'uploading_references', `Transmitting reference image to Google media servers (${Math.round(elapsed / 1000)}s)...`);
+        }
       }
 
       // 3. Check for error indicators in chips and retry if possible
@@ -1460,7 +1462,8 @@
         thumbnailsReady = composerImgs.length;
       }
 
-      const hasIndicators = thumbnailsReady >= expectedCount || chips.length >= expectedCount || removeButtons.length >= expectedCount;
+      const attachedCount = countAttachedImages();
+      const hasIndicators = attachedCount >= expectedCount;
 
       // 5. Send button status check: If Send button is enabled, Gemini client-side validation confirms upload is complete!
       const sendBtn = getSendButton();
@@ -1474,8 +1477,8 @@
       if (isReadyState) {
         consecutiveReadyChecks++;
         if (consecutiveReadyChecks >= 2) {
-          console.log(`[MythicFrame BEI] Reference image upload verified complete in ${elapsed}ms (${thumbnailsReady} thumbnail(s), ${chips.length} chip(s), sendActive: ${isSendActive})`);
-          if (jobId) reportProgress(jobId, 'references_uploaded', `Reference image attached successfully (${elapsed}ms).`);
+          console.log(`[MythicFrame BEI] Reference image upload verified complete in ${elapsed}ms (${attachedCount} attached, ${thumbnailsReady} thumbnail(s), sendActive: ${isSendActive})`);
+          if (jobId) reportProgress(jobId, 'references_uploaded', `References attached (${attachedCount}/${expectedCount}) in ${elapsed}ms.`);
           await new Promise(r => setTimeout(r, 400));
           return true;
         }
@@ -1485,7 +1488,7 @@
 
       // Dynamic Timeout Evaluation:
       const timeSinceLastProgress = now - lastProgressTime;
-      if (elapsed > maxWaitMs && !isUploading && timeSinceLastProgress > 60000) {
+      if (elapsed > maxWaitMs && !isUploading && timeSinceLastProgress > 20000) {
         console.warn(`[MythicFrame BEI] Attachment upload wait reached timeout (${elapsed}ms, stalled for ${timeSinceLastProgress}ms).`);
         return false;
       }
@@ -1499,7 +1502,12 @@
   async function attachReferenceImages(images, composer, jobId = null, maxUploadWaitMs = 600000) {
     if (!images || images.length === 0) return true;
     try {
-      clearOldAttachments();
+      dismissImageLightbox();
+      if (!(await clearAttachmentsConfirmed())) {
+        console.warn('[MythicFrame BEI] Old attachments could not be removed; not uploading on top of them.');
+        return false;
+      }
+      const heldBefore = composerHoldsFiles();
       autoDismissConsentDialogs();
 
       if (jobId) reportProgress(jobId, 'uploading_references', `Uploading reference image(s) (1/${images.length})...`);
@@ -1606,30 +1614,20 @@
         }, 4000);
       }
 
-      // Check if file input already successfully initiated upload / chips before running fallback
-      const getDetectedImageChips = () => {
-        return Array.from(document.querySelectorAll(
-          "[data-test-id*='attachment'], [data-test-id*='file'], .attachment-card, [class*='attachment'], [class*='uploader-preview'], [class*='file-preview']"
-        )).filter(c => !c.closest('header, nav, [role="navigation"]')).filter(c => {
-          const t = (c.textContent || '').toLowerCase();
-          return !t.includes('create image') && !t.includes('canvas') && !t.includes('deep research');
-        });
+      // One upload method at a time: the next one runs only when Gemini shows no sign of the files.
+      // (Three slow thumbnails used to trigger drop and paste as well, which attached every image again.)
+      const uploadStarted = async (ms) => {
+        for (const end = Date.now() + ms; Date.now() < end;) {
+          if (countAttachedImages() > 0 || (!heldBefore && composerHoldsFiles())) return true;
+          await new Promise(r => setTimeout(r, 200));
+        }
+        return false;
       };
 
-      // Wait briefly to allow Angular to mount file input attachment chips
-      for (let i = 0; i < 8; i++) {
-        await new Promise(r => setTimeout(r, 150));
-        const chips = getDetectedImageChips();
-        if (chips.length >= files.length) {
-          console.log(`[MythicFrame BEI] Attachment verified via file input (${chips.length} chip(s)). Skipping drag/paste fallback to prevent duplicate uploads.`);
-          break;
-        }
-      }
+      let started = await uploadStarted(8000);
 
-      let currentChips = getDetectedImageChips();
-
-      // Step 3: ONLY fallback to HTML5 Drag & Drop if file input did NOT mount any image chips
-      if (currentChips.length < files.length) {
+      // Step 3: HTML5 Drag & Drop, only if the file input did nothing
+      if (!started) {
         console.log('[MythicFrame BEI] File input did not attach chips. Attempting Drag & Drop fallback...');
         const dropTarget = composer.closest('rich-textarea') || composer.closest('.input-area') || composer;
         try {
@@ -1637,12 +1635,11 @@
           dropTarget.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
           dropTarget.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
         } catch (e) {}
-        await new Promise(r => setTimeout(r, 400));
-        currentChips = getDetectedImageChips();
+        started = await uploadStarted(6000);
       }
 
-      // Step 4: ONLY fallback to Clipboard paste if still missing chips
-      if (currentChips.length < files.length) {
+      // Step 4: Clipboard paste, only if Drag & Drop did nothing either
+      if (!started) {
         console.log('[MythicFrame BEI] Drag & Drop did not attach chips. Attempting Clipboard paste fallback...');
         try {
           composer.focus();
@@ -1680,36 +1677,164 @@
     return el;
   }
 
-  function countAttachedImages() {
+  /** The attached references in the input box, one element per image, in page order. Every count uses this. */
+  function getAttachmentChips() {
     const box = getComposerBox();
-    if (!box) return 0;
-    const inHistory = (el) => el.closest('model-response, user-query, nav, [role="navigation"], header') || isInsideNavigationOrSidebar(el);
+    if (!box) return [];
+    const composer = getComposerElement();
+    const usable = (el) => !(el.closest('model-response, user-query, nav, [role="navigation"], header') || isInsideNavigationOrSidebar(el)) && !el.contains(composer);
+    const outerOnly = (list) => list.filter(c => !list.some(o => o !== c && o.contains(c)));
     // Exact Gemini DOM chip (verified from live capture): uploader-file-preview.file-preview-chip / img.gem-attachment-style-img
-    const exactChips = Array.from(box.querySelectorAll('uploader-file-preview.file-preview-chip')).filter(c => !inHistory(c));
-    if (exactChips.length > 0) return exactChips.length;
-    const exactImgs = new Set(Array.from(box.querySelectorAll('img.gem-attachment-style-img')).filter(img => !inHistory(img)).map(img => img.src));
-    if (exactImgs.size > 0) return exactImgs.size;
-    const sel = "[data-test-id*='attachment'], [data-test-id*='file'], mat-chip, mat-chip-row, .attachment-card, [class*='uploader-preview'], [class*='file-preview'], [class*='image-preview'], xap-file-preview, xap-media-preview";
-    const chips = Array.from(box.querySelectorAll(sel))
-      .filter(c => !inHistory(c))
-      .filter(c => !(c.parentElement && c.parentElement.closest(sel))) // count the outer chip only, not its nested parts
-      .filter(c => { const t = (c.textContent || '').toLowerCase(); return !t.includes('create image') && !t.includes('canvas') && !t.includes('deep research'); });
-    const imgSrcs = new Set(Array.from(box.querySelectorAll('img')).filter(img => {
-      if (inHistory(img) || img.closest('bard-user-menu, .gb_d, button[aria-label*="account" i]')) return false;
+    const exactChips = outerOnly(Array.from(box.querySelectorAll('uploader-file-preview')).filter(usable));
+    if (exactChips.length > 0) return exactChips;
+    const oneEach = (imgs) => imgs.filter((img, i) => !imgs.slice(0, i).some(o => o.src === img.src && o.parentElement === img.parentElement));
+    const exactImgs = oneEach(Array.from(box.querySelectorAll('img.gem-attachment-style-img')).filter(usable));
+    if (exactImgs.length > 0) return exactImgs;
+    const imgs = oneEach(Array.from(box.querySelectorAll('img')).filter(img => {
+      if (!usable(img) || img.closest('bard-user-menu, .gb_d, button[aria-label*="account" i]')) return false;
       const src = img.src || '';
       return src.startsWith('blob:') || src.startsWith('data:') || src.includes('googleusercontent.com');
-    }).map(img => img.src));
-    return Math.max(chips.length, imgSrcs.size);
+    }));
+    if (imgs.length > 0) return imgs;
+    const sel = "[data-test-id*='attachment'], .attachment-card, [class*='file-preview-chip'], xap-file-preview, xap-media-preview";
+    return outerOnly(Array.from(box.querySelectorAll(sel)).filter(usable));
   }
 
-  async function waitForAttachedImages(expected, timeoutMs) {
+  function countAttachedImages() {
+    return getAttachmentChips().length;
+  }
+
+  /** Gemini marks its input box while it holds files, even before their thumbnails are drawn. */
+  function composerHoldsFiles() {
+    return Boolean(getComposerBox()?.querySelector('.with-file-preview'));
+  }
+
+  /** Largest element around a chip that holds no other chip and not the text field (its remove button may be a sibling). */
+  function getChipScope(chip) {
+    const box = getComposerBox();
+    const composer = getComposerElement();
+    const others = getAttachmentChips().filter(c => c !== chip);
+    let el = chip;
+    while (el.parentElement && el.parentElement !== box && !el.parentElement.contains(composer) && !others.some(o => el.parentElement.contains(o))) {
+      el = el.parentElement;
+    }
+    return el;
+  }
+
+  function findChipRemoveButton(chip) {
+    return Array.from(getChipScope(chip).querySelectorAll('button, [role="button"]')).find(btn => {
+      if (btn.querySelector('img')) return false; // the thumbnail itself: opens the full-screen view
+      const icon = btn.querySelector('mat-icon');
+      const label = [btn.getAttribute('aria-label'), btn.getAttribute('title'), btn.getAttribute('mattooltip'), btn.getAttribute('data-test-id')].filter(Boolean).join(' ').toLowerCase();
+      const iconName = (icon?.getAttribute('fonticon') || icon?.getAttribute('data-mat-icon-name') || icon?.textContent || btn.textContent || '').trim().toLowerCase();
+      if (/\b(view|expand|zoom|open)\b/.test(label)) return false;
+      return /remove|delete|close|clear|dismiss|cancel|إزالة|حذف|удалить/.test(label) || /^(close|clear|cancel|delete|x|✕|×)$/.test(iconName);
+    }) || null;
+  }
+
+  /** Removes one reference and waits until the page really shows one less. */
+  async function removeChipConfirmed(chip) {
+    const before = countAttachedImages();
+    let btn = findChipRemoveButton(chip);
+    if (!btn) {
+      // The button may only be drawn on hover.
+      for (const type of ['pointerenter', 'mouseenter', 'pointerover', 'mouseover']) chip.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+      await new Promise(r => setTimeout(r, 200));
+      btn = findChipRemoveButton(chip);
+    }
+    if (!btn) return false;
+    btn.click();
+    for (let i = 0; i < 30; i++) {
+      await new Promise(r => setTimeout(r, 100));
+      if (!chip.isConnected && countAttachedImages() < before) return true;
+    }
+    return false;
+  }
+
+  /** Same key = same picture: our file name when the chip shows it, else the thumbnail pixels, else its address. */
+  function chipKey(chip) {
+    const named = getChipScope(chip).outerHTML.match(/reference_(\d+)\.(?:png|jpe?g|webp|gif)/i);
+    if (named) return `name:${named[1]}`;
+    const img = chip.matches('img') ? chip : chip.querySelector('img');
+    if (!img) return null;
+    try {
+      if (img.complete && img.naturalWidth > 0) {
+        const cv = document.createElement('canvas');
+        cv.width = cv.height = 16;
+        const ctx = cv.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, 16, 16);
+        return `px:${Array.from(ctx.getImageData(0, 0, 16, 16).data, v => v >> 4).join('')}`;
+      }
+    } catch (e) {} // cross-origin thumbnail: pixels not readable
+    return img.src ? `src:${img.src}` : null;
+  }
+
+  /** Removes repeated references, last ones first so the original order stays. Each removal is confirmed. */
+  async function removeDuplicateReferences(expected, jobId = null) {
+    const found = countAttachedImages();
+    let removed = 0;
+    while (countAttachedImages() > expected) {
+      const chips = getAttachmentChips();
+      const keys = chips.map(chipKey);
+      let extra = -1;
+      for (let i = chips.length - 1; i > 0; i--) {
+        if (keys[i] && keys.indexOf(keys[i]) < i) { extra = i; break; }
+      }
+      if (extra < 0 || !(await removeChipConfirmed(chips[extra]))) break;
+      removed++;
+    }
+    const left = countAttachedImages();
+    if (jobId && found > expected) {
+      reportProgress(jobId, 'references_deduplicated', `Duplicate references: found ${found - expected}, removed ${removed}, now ${left}/${expected} (${left === expected ? 'deletion confirmed' : 'NOT confirmed'}).`);
+    }
+    return left === expected;
+  }
+
+  /** Empties the attachment strip and confirms that nothing is left (or arrives late). */
+  async function clearAttachmentsConfirmed() {
+    for (let round = 0; round < 30; round++) {
+      const chips = getAttachmentChips();
+      if (chips.length === 0) {
+        await new Promise(r => setTimeout(r, 500));
+        if (countAttachedImages() === 0) return true;
+        continue;
+      }
+      if (!(await removeChipConfirmed(chips[chips.length - 1]))) return false;
+    }
+    return false;
+  }
+
+  /** Waits until at least `expected` references show and the number has stopped changing. */
+  async function waitForAttachedImages(expected, timeoutMs, jobId = null) {
     const start = Date.now();
     let n = countAttachedImages();
-    while (n < expected && Date.now() - start < timeoutMs) {
-      await new Promise(r => setTimeout(r, 500));
-      n = countAttachedImages();
+    let since = Date.now();
+    while (Date.now() - start < timeoutMs && !(jobId && cancelledInPage.has(jobId))) {
+      if (n >= expected && Date.now() - since >= 1500) break;
+      await new Promise(r => setTimeout(r, 250));
+      const now = countAttachedImages();
+      if (now !== n) { n = now; since = Date.now(); }
     }
     return n;
+  }
+
+  /** Exactly the requested references, or false: wait, remove duplicates, else clear and upload once more. */
+  async function ensureExactReferences(images, jobId = null) {
+    const n = images.length;
+    const check = async () => {
+      // No progress is reported while waiting, so the stall watchdog can bring a hidden tab to the front.
+      let count = await waitForAttachedImages(n, 20000, jobId);
+      if (count === 0 && composerHoldsFiles()) count = await waitForAttachedImages(n, 40000, jobId);
+      return count === n || (count > n && await removeDuplicateReferences(n, jobId));
+    };
+    if (await check()) return true;
+    if (jobId && cancelledInPage.has(jobId)) return false;
+    reportProgress(jobId, 'reattaching_reference', `References not correct (${countAttachedImages()}/${n}). Clearing and uploading once more in the same chat...`);
+    if (!(await clearAttachmentsConfirmed())) return false;
+    const composer = getComposerElement();
+    if (!composer) return false;
+    await attachReferenceImages(images, composer, jobId);
+    return check();
   }
 
   async function verifyPreSendState({ expectedPrompt, expectedImagesCount = 0, jobId = null }) {
@@ -1763,22 +1888,16 @@
           return !t.includes('create image') && !t.includes('canvas') && !t.includes('deep research');
         });
 
-        // Also check for direct thumbnail images rendered in inputContainer
-        const composerImgs = Array.from(inputContainer.querySelectorAll('img')).filter(img => {
-          if (img.closest('header, nav, [role="navigation"], bard-user-menu, .gb_d, button[aria-label*="account" i]')) return false;
-          return (img.src || '').startsWith('blob:') || (img.src || '').startsWith('data:') || (img.src || '').includes('googleusercontent.com');
-        });
+        const effectiveCount = countAttachedImages();
 
-        const effectiveCount = Math.max(imageChips.length, composerImgs.length);
-
-        // Hard gate: Ensure the expected number of image chips actually exist, or fallback gracefully
-        if (effectiveCount < expectedImagesCount) {
-          console.warn('[MythicFrame BEI Verification] Missing image attachment chip in composer. Attempting retry...');
+        // Hard gate: exactly the expected number of images, no fewer and no extras
+        if (effectiveCount !== expectedImagesCount) {
+          console.warn(`[MythicFrame BEI Verification] Wrong number of references in composer (${effectiveCount}/${expectedImagesCount}). Checking again...`);
           if (attempt < 2) {
             await new Promise(r => setTimeout(r, 1000));
             continue;
           } else {
-            return { ok: false, reason: `Reference image not attached in composer (${effectiveCount}/${expectedImagesCount}). Not sending without the character reference.` };
+            return { ok: false, reason: `Wrong number of reference images in composer (${effectiveCount}/${expectedImagesCount}). Not sending.` };
           }
         }
 
@@ -2455,22 +2574,20 @@
     // Never send without it and never open a new chat for this: re-attach in place once, then fail.
     if (images && images.length > 0) {
       reportProgress(jobId, 'awaiting_reference', 'Waiting for the reference image to show in the composer...');
-      let attached = await waitForAttachedImages(images.length, 20000);
-      if (attached < images.length) {
-        reportProgress(jobId, 'reattaching_reference', `Reference not attached (${attached}/${images.length}). Re-attaching in the same chat...`);
-        await attachReferenceImages(images, getComposerElement() || composer, jobId, Math.max((timeoutSeconds || 150) * 1000, 120000));
-        attached = await waitForAttachedImages(images.length, 20000);
-        composer = getComposerElement() || composer;
-        if (attached >= images.length && !(composer.innerText || composer.value || '').trim()) {
-          setComposerText(composer, promptToSend);
-        }
+      const exact = await ensureExactReferences(images, jobId);
+      const attached = countAttachedImages();
+      composer = getComposerElement() || composer;
+      if (exact && !(composer.innerText || composer.value || '').trim()) {
+        setComposerText(composer, promptToSend);
       }
-      if (attached < images.length) {
+      if (!exact) {
+        if (cancelledInPage.has(jobId) && abortIfSwitchedChat('references')) return;
         clearComposer();
         if (activeRunningJobId === jobId) activeRunningJobId = null;
         if (keepAlivePort) keepAlivePort.disconnect();
+        const why = attached > images.length ? 'Duplicate reference images could not be removed' : 'Reference image not attached';
         try {
-          chrome.runtime.sendMessage({ type: 'GENERATION_FAILED', data: { jobId, error: `Reference image not attached (${attached}/${images.length}); prompt was not sent so a different character is not drawn.` } });
+          chrome.runtime.sendMessage({ type: 'GENERATION_FAILED', data: { jobId, error: `${why} (${attached}/${images.length}); prompt was not sent so a different character is not drawn.` } });
         } catch (e) {}
         return;
       }
@@ -2611,12 +2728,13 @@
         if (keepAlivePort) keepAlivePort.disconnect();
         const what = check.failed.map(i => `${i.name} (want ${i.expected}, page ${i.seen})`).join(', ');
         try {
-          chrome.runtime.sendMessage({ type: 'GENERATION_FAILED', data: { jobId, error: `${refFail ? 'Reference image not attached at send time' : 'Pre-send checklist failed'}: ${what}. Prompt was not sent, no quota used.`, checklist: check.items } });
+          chrome.runtime.sendMessage({ type: 'GENERATION_FAILED', data: { jobId, error: `${refFail ? 'Reference image not attached correctly at send time' : 'Pre-send checklist failed'}: ${what}. Prompt was not sent, no quota used.`, checklist: check.items } });
         } catch (e) {}
         return;
       }
     }
     if (stopIfSignedOut()) return;
+    if (!sendBtn || !sendBtn.isConnected) sendBtn = getSendButton();
     if (sendBtn) {
       console.log('ðŸš€ [MythicFrame BEI] Send button found and clicked!');
       sendBtn.click();
@@ -3430,8 +3548,8 @@
     if (images && images.length > 0) {
       reportProgress(jobId, 'uploading_references', `Uploading reference image(s) for vision analysis (1/${images.length})...`);
       const maxUploadWait = Math.max((timeoutSeconds || 60) * 1000, 120000);
-      const uploadSuccess = await attachReferenceImages(images, composer, jobId, maxUploadWait);
-      if (!uploadSuccess) {
+      await attachReferenceImages(images, composer, jobId, maxUploadWait);
+      if (!(await ensureExactReferences(images, jobId))) {
         clearComposer();
         if (keepAlivePort) keepAlivePort.disconnect();
         reportFailed(jobId, 'Failed to upload reference image for vision analysis.');
@@ -3949,6 +4067,7 @@
         if (composer) {
           clearOldAttachments();
           await attachReferenceImages(images, composer, jobId, 60000);
+          if (await waitForAttachedImages(images.length, 5000, jobId) > images.length) await removeDuplicateReferences(images.length, jobId);
           await new Promise(r => setTimeout(r, 800));
           const thumbs = Array.from(document.querySelectorAll('.chat-input-container img, .attachment-preview img, [data-test-id*="image"] img'));
           targetImg = thumbs[thumbs.length - 1] || null;

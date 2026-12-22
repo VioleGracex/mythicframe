@@ -17,7 +17,7 @@ export const DEFAULT_BACKGROUND_CONFIG: BackgroundConfig = {
   patternType: 'abstract',
   removeHoles: true,
   healingPower: 100,
-  keyColor: '#ffffff',
+  keyColor: 'auto',
   
   // Neo Defaults
   tolBg: 60,

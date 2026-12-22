@@ -187,7 +187,7 @@ export const SpriteSheetControls: React.FC<SpriteSheetControlsProps> = ({ engine
                     if (newMode === 'solid') {
                       setGlobalBackground({ ...spriteSheet.globalBackground, mode: 'solid', gradientType: 'none' });
                     } else if (newMode === 'transparent') {
-                      setGlobalBackground({ ...spriteSheet.globalBackground, mode: 'transparent', keyColor: '#FFFFFF' });
+                      setGlobalBackground({ ...spriteSheet.globalBackground, mode: 'transparent', keyColor: 'auto' });
                     } else {
                       updateBgProp('mode', newMode);
                     }
@@ -265,7 +265,8 @@ export const SpriteSheetControls: React.FC<SpriteSheetControlsProps> = ({ engine
                   <div className="space-y-2 pt-2 border-t border-slate-800/50">
                     <label className="text-[9px] font-bold text-slate-400 uppercase">Chroma Key Color</label>
                     <div className="flex flex-wrap gap-2 pt-1">
-                      {['#FFFFFF', '#000000', '#00FF00', '#FF00FF'].map(c => (
+                      <button onClick={() => updateBgProp('keyColor', 'auto')} title="Picks the color that is easiest to remove for each subject" className={`h-6 px-2 rounded border text-[9px] font-bold uppercase transition-all ${!spriteSheet.globalBackground.keyColor || spriteSheet.globalBackground.keyColor === 'auto' || spriteSheet.globalBackground.keyColor === '#ffffff' ? 'ring-2 ring-purple-500 ring-offset-1 ring-offset-slate-900 border-white text-white' : 'border-slate-700 text-slate-400 hover:border-slate-500'}`}>Auto</button>
+                      {['#FFFFFF', '#000000', '#00FF00', '#0000FF', '#FF00FF'].map(c => (
                         <button 
                           key={c} 
                           onClick={() => updateBgProp('keyColor', c)} 

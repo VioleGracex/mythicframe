@@ -22,6 +22,7 @@ import { CHIBI_STYLE_CONFIG } from "../constants/gacha.js";
 import { DEFAULT_BACKGROUND_CONFIG } from "../constants/backgrounds.js";
 import { normalizeFramingId } from "../constants/framing.js";
 import { ART_STYLES } from "../constants/artStyles.js";
+import { keyColors } from "../utils/keyColor.js";
 
 /**
  * Resolves an art style identifier, partial name, project name, or raw prompt snippet
@@ -38,13 +39,12 @@ export const describeKeyColor = (hex?: string): string => {
   return KEY_COLOR_NAMES[key] ? `${KEY_COLOR_NAMES[key]} (${key})` : key;
 };
 
-/** Key color used for background removal: white for 'transparent', the chosen key for 'transparent_neo'. */
-const transparentKey = (bgConfig: BackgroundConfig): string =>
-  bgConfig.mode === 'transparent' ? '#FFFFFF' : (bgConfig.keyColor || '#FFFFFF');
+/** Key color used for background removal. Callers choose it with resolveKeyColor / keyColors.pick; green when nobody did. */
+const transparentKey = (bgConfig: BackgroundConfig): string => keyColors.parseColor(bgConfig.keyColor) || '#00FF00';
 
 /** One-line flat key-color background instruction for cutout modes. */
 const flatKeyBackgroundLine = (bgConfig: BackgroundConfig): string =>
-  `Render the subject on a perfectly flat solid ${describeKeyColor(transparentKey(bgConfig))} background: no texture, gradient, shadow or environment.\n`;
+  `Render the subject on a perfectly flat solid ${describeKeyColor(transparentKey(bgConfig))} background: no texture, gradient, shadow or environment, and no background color reflected on the subject.\n`;
 
 /** Short negatives shared by every image mode. */
 export const NO_TEXT_NEGATIVE = `AVOID: text, labels, watermarks, signatures, logos, UI elements, speech bubbles.\n`;
@@ -1181,7 +1181,7 @@ EXTRACTION GUIDELINES:
    - "name": Concise descriptive name (e.g., "Duelist's Ornate Rapier")
    - "category": One of ["weapon", "outerwear", "undergarment", "footwear", "accessory", "headgear", "anatomy", "fx"]
    - "visual_description": Precise physical description from the image (colors, materials, embroidery, weathering, metal type, gems)
-   - "generation_ready_prompt": An isolated, self-contained text-to-image prompt to synthesize or model this exact single prop on an absolute clean flat white background (#FFFFFF) with high detail and zero characters attached.
+   - "generation_ready_prompt": An isolated, self-contained text-to-image prompt to synthesize or model this exact single prop on a plain empty background (do not name a background color) with high detail and zero characters attached.
 
 OUTPUT FORMAT:
 Respond with a clear character summary, followed by a valid JSON block enclosed in \`\`\`json:
@@ -1193,7 +1193,7 @@ Respond with a clear character summary, followed by a valid JSON block enclosed 
       "name": "...",
       "category": "...",
       "visual_description": "...",
-      "generation_ready_prompt": "... isolated on flat white background (#FFFFFF), clean high contrast game asset, no characters, solo item"
+      "generation_ready_prompt": "... isolated on a plain empty background, clean high contrast game asset, no characters, solo item"
     }
   ]
 }

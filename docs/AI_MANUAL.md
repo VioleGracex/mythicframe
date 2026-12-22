@@ -23,6 +23,13 @@ WHICH TOOL
 - mythic_bei_editor_action: local edits of one image (isolate, brush edit, recolor, cutout).
 - mythic_status first. If the server is offline: mythic_launch_server. Restart only with mythic_restart_server (it refuses while jobs are running).
 
+TRANSPARENT IMAGES (cutouts)
+- Pass transparentBackground: true. Do not write a background color in the prompt: MythicFrame picks the one that is easiest to remove and the result says which and why ("Key color: BLUE (#0000FF), because: ...").
+- The rule: green by default; blue when the subject has large gold, orange or yellow areas; magenta when it has green ones. With references the colors are measured in the pictures, otherwise read from the color words in the prompt.
+- White is not picked automatically: it merges with silver, white hair, bone and fur.
+- Only when the user asks for a color: name it in the prompt ("on a white background") or pass keyColor: "green" | "blue" | "magenta" | "white" | "#RRGGBB". That choice is used as is.
+- The saved file still has the colored background; it is removed in the web app or another tool. Show the user any WARNING about colors that clash.
+
 CHAT MODE (chatSessionMode)
 - same_chat: the next variation of the same character or scene (default).
 - new_chat: a different subject, after a refusal, a stale/duplicate result, or when the reported Chat ID is not the one you expected.
@@ -40,7 +47,7 @@ mythic_bei_generate ARGUMENTS (exact names and types; only prompt is required)
 - quality: "standard" | "high" | "ultra_original". Default "ultra_original".
 - rawPrompt: boolean. Default false (true for prepare_* output).
 - target: "gemini" | "chatgpt". Default "gemini". accountSlot: number. preferredEmail: string.
-- style: string. transparentBackground / cleanBackground: boolean. dispatchMode: "single" | "multi".
+- style: string. transparentBackground / cleanBackground: boolean. keyColor: string, default "auto" (cutouts only). dispatchMode: "single" | "multi".
 - timeoutSeconds: number. Default 480; use 600 for gif/animate.
 - Every MythicFrame tool is strict: an unknown argument name, a wrong type ("0" instead of 0, "true" instead of true), a value outside an enum, or a missing required argument is an error and nothing is sent. Read the tool's inputSchema and use it exactly; never guess a name. mythic_smart_generate takes the same arguments plus engine: "auto" | "bei" | "gemini-api" | "prompt-only" and geminiApiKey: string.
 - Arguments are a JSON object. Paths are plain strings; in JSON escape backslashes (D:\\art\\a.png) or use forward slashes (D:/art/a.png).

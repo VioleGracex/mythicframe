@@ -69,6 +69,8 @@ export interface BEIGenerateOptions {
   projectId?: string;
   /** false = the extension must not append its Character Cutout directive (scenes, maps, UI). */
   cutout?: boolean;
+  /** Cutout background: the color asked for (if any) and the subject text; the extension picks from the references. */
+  keyColor?: { keyColor?: string; text?: string };
 }
 
 export interface BEIGenerateResult {
@@ -686,6 +688,7 @@ export async function generateWithBEI(options: BEIGenerateOptions): Promise<BEIG
     chatSessionMode,
     mode,
     cutout: options.cutout,
+    keyColor: options.keyColor,
     resolution: options.resolution,
     format: options.format,
     projectId: projectId || 'default',

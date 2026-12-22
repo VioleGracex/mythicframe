@@ -216,7 +216,7 @@ export const removeBackgroundNeo = (
 
       // --- Pass 0: Multi-Point Perimeter & Corner Calibration ---
       let hexKey = config.keyColor || "#FFFFFF";
-      const userKeyRgb = hexToRgb(hexKey);
+      const userKeyRgb = hexToRgb(hexKey === 'auto' ? '#FFFFFF' : hexKey);
 
       // Sample a 5x5 patch at a coordinate to avoid single-pixel noise
       const samplePatch = (cx: number, cy: number) => {
@@ -240,12 +240,13 @@ export const removeBackgroundNeo = (
       const cornerBL = samplePatch(2, h - 3);
       const cornerBR = samplePatch(w - 3, h - 3);
 
-      // Auto-detect dominant chroma key (Magenta, Green, or User Key)
+      // Auto-detect dominant chroma key (Magenta, Green, Blue, or User Key)
       const detectChroma = (c: { r: number, g: number, b: number }) => {
         const isMagenta = c.r > 190 && c.b > 190 && c.g < 120;
         const isGreen = c.g > 190 && c.r < 120 && c.b < 120;
         if (isMagenta) return { r: 255, g: 0, b: 255 };
         if (isGreen) return { r: 0, g: 255, b: 0 };
+        if (c.b > 190 && c.r < 120 && c.g < 120) return { r: 0, g: 0, b: 255 };
         return null;
       };
 

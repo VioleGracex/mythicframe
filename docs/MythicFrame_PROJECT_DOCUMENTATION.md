@@ -367,6 +367,7 @@ Input Image (AI Generated with Chroma Key Backdrop)
 Output: Crisp PNG with True Alpha Channel
 ```
 
+- **Automatic key color**: The backdrop is chosen per subject from the reference images or the prompt: green by default, blue for gold or yellow subjects, magenta for green ones. A color picked in the panel or named in the prompt is always used as is.
 - **Exterior BFS**: Floods inward from canvas borders. If a character has pink eyes or gems, they won't be erased by a magenta chroma key because they aren't connected to the exterior.
 - **Signed Distance Field (SDF)**: Generates a soft alpha transition along complex boundaries like hair and feathers.
 - **Decontamination (Defringing)**: Mathematically subtracts the chroma key color from edge pixels. Semi-transparent hair turns natural instead of keeping a colored outline.

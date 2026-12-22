@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.9.9] — 2026-12-23
+
+### Added (automatic key color for cutouts)
+- Transparent images no longer always use a white backdrop, which merged with silver, white hair, bone and fur. The color that is easiest to remove is chosen per subject: green by default, blue for gold or yellow subjects, magenta for green ones. It is measured in the reference images, or read from the color words in the prompt.
+- A color named in the prompt ("on a white background"), the new `keyColor` argument or a swatch in the panel is always used as is. Prompts with no color that is safe get a warning.
+- The result and the job log state the key color and the reason.
+- Web app: Auto and blue swatches, shown for both transparent modes. The background remover recognises blue backdrops.
+
+### Changed
+- `mythic_extract_props` prompts no longer name a white background.
+
+## [1.9.8] — 2026-12-23
+
+### Fixed (reference images attached twice)
+- Three references could be sent as six or more: when thumbnails took over 1.2 s to show, the same files were uploaded again by drag & drop, paste and a retry. Another method now runs only when Gemini shows no sign of the first upload.
+- Repeated references are removed before sending, keeping the original order. Each removal is confirmed on the page; if it cannot be, the references are cleared and uploaded once more.
+- The pre-send checks need the exact number of references (they accepted extras) and count again right before the send click. A wrong count fails the job without sending the prompt.
+- Upload success was reported from loose page matches, even with no reference attached. All steps now use one strict count.
+
+### Added
+- Job log step `references_deduplicated` (found, removed, confirmed), and attachment markup in failure snapshots (`logs/dom`).
+
 ## [1.9.7] — 2026-12-22
 
 ### Added (signed-out Google accounts)

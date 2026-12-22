@@ -15,7 +15,7 @@ const BRIDGE_API_BASE = "http://127.0.0.1:58925/api/bei";
 const DEFAULT_PROJECT_DIR = "";
 
 try {
-  importScripts("scripts/protocol.js");
+  importScripts("scripts/protocol.js", "scripts/key_color.js");
 } catch (e) {
   console.debug("[MythicFrame BEI Worker] importScripts notice:", e);
 }
@@ -672,7 +672,7 @@ let cleanCutoutMode = true;
 let noAiSlopMode = false;
 
 const CLEAN_CUTOUT_MARKER = '[CLEAN CUTOUT SILHOUETTE]';
-const CLEAN_CUTOUT_DIRECTIVE = `\n${CLEAN_CUTOUT_MARKER}: Design for clean 1-click background removal. Group hair into solid, cohesive, chunky locks with NO loose stray hairs and NO tiny enclosed background holes between hair strands, ropes, straps, chains, fingers, or weapon gaps; keep ropes, belts, and accessories flush against the body/clothing. Render a crisp, hard-edged outer silhouette with zero glowing aura, mist, floating particles, soft rim-light bleed, or semi-transparent anti-aliased white/pink/green edge fringes. Place on a pure, flat, uniform solid #FFFFFF background with zero gradients, zero floor/cast shadows, and zero background color spill onto character edges.`;
+const CLEAN_CUTOUT_DIRECTIVE = `\n${CLEAN_CUTOUT_MARKER}: Design for clean 1-click background removal. Group hair into solid, cohesive, chunky locks with NO loose stray hairs and NO tiny enclosed background holes between hair strands, ropes, straps, chains, fingers, or weapon gaps; keep ropes, belts, and accessories flush against the body/clothing. Render a crisp, hard-edged outer silhouette with zero glowing aura, mist, floating particles, soft rim-light bleed, or semi-transparent anti-aliased white/pink/green edge fringes. Place on a pure, uniform, flat solid WHITE (#FFFFFF) background with zero gradients, zero floor/cast shadows, and zero background color spill or colored light on the character edges.`;
 
 const NO_AI_SLOP_MARKER = '[NO AI SLOP]';
 const NO_AI_SLOP_DIRECTIVE = `\n${NO_AI_SLOP_MARKER}: Render with an authentic human-crafted aesthetic. Use matte tactile surfaces with natural micro-imperfections, subtle grain and material wear, slightly asymmetric candid composition, off-center natural framing, a single motivated physical light source with realistic deep shadows, a restrained muted natural color palette, and varied intentional level of detail with quiet breathing room. STRICTLY AVOID: plastic or glossy sheen, airbrushed skin, 3D render/Unreal Engine/Octane look, harsh rim light or glowing halos, everywhere volumetric haze, teal-and-orange color grading, neon cyan or purple gradients, yellow tint filter, oversaturation, dead-center hyper-symmetry, and over-rendered noise.`;
@@ -691,6 +691,33 @@ function applyCleanCutoutDirective(prompt, mode = 'image', jobId = null) {
   if (mode === 'gif' || mode === 'animate' || mode === 'text') return prompt;
   if (prompt.includes(CLEAN_CUTOUT_MARKER)) return prompt;
   return `${prompt}${CLEAN_CUTOUT_DIRECTIVE}`;
+}
+
+// jobId -> { hex, auto, reason, warning } once chosen; before that { keyColor, text } as sent by the caller.
+const jobKeyColors = new Map();
+function rememberKeyColor(jobId, value) {
+  jobKeyColors.set(jobId, value);
+  if (jobKeyColors.size > 500) jobKeyColors.delete(jobKeyColors.keys().next().value);
+}
+
+/** Cutout jobs: picks the background color that is easiest to remove (measured in the references) and writes it into the prompt. */
+async function applyKeyColor(prompt, mode, jobId, images) {
+  const picker = globalThis.MythicKeyColor;
+  const info = jobKeyColors.get(jobId);
+  if (!picker || !info || typeof prompt !== 'string' || mode === 'gif' || mode === 'animate' || mode === 'text') return prompt;
+  let choice = info;
+  if (!choice.hex) {
+    const named = picker.parseColor(info.keyColor);
+    const bins = named ? null : await picker.measureImages((images || []).map(i => (typeof i === 'string' ? i : i?.url)));
+    choice = picker.pick({ text: info.text || prompt, keyColor: named, bins });
+  }
+  if (!choice.reported) {
+    rememberKeyColor(jobId, { ...choice, reported: true });
+    const detail = `Key color: ${picker.describe(choice.hex)}, ${choice.reason}.${choice.warning ? ` ${choice.warning}` : ''}`;
+    emitAuditLog('KEY_COLOR', `Job ${jobId}: ${detail}`, { jobId });
+    sendToBridge({ type: 'GENERATION_PROGRESS', data: { jobId, step: 'key_color', detail } });
+  }
+  return picker.applyToPrompt(prompt, choice.hex);
 }
 
 function applyNoAiSlopDirective(prompt, mode = 'image') {
@@ -1847,6 +1874,7 @@ async function findOrCreateTab(target, accountSlot = 0, tabMode = 'new_window_gr
  */
 async function dispatchPromptToTab(tabId, jobId, target, prompt, timeoutSeconds = 900, accountSlot = 0, images = [], tabMode = 'new_window_group', bringTabToFront = false, aspectRatio = '1:1', quality = 'ultra_original', modelQuality = 'auto', chatSessionMode = 'same_chat', mode = 'image', ownSnippet = '') {
   prompt = applyCleanCutoutDirective(prompt, mode, jobId);
+  prompt = await applyKeyColor(prompt, mode, jobId, images);
   prompt = applyNoAiSlopDirective(prompt, mode);
   // Step 1: Attempt direct message dispatch with script injection
   for (let attempt = 1; attempt <= 2; attempt++) {
@@ -3044,6 +3072,7 @@ async function handleBridgeCommand(msg) {
     const { jobId, target = "gemini", prompt, projectId = 'default', source = 'unknown', fullPrompt, aspectRatio, modelQuality, timeoutSeconds, images = [], tabMode = 'same_window_group', bringTabToFront = false, chatSessionMode = 'same_chat', mode = 'image', tabSessionId = null, quality = 'ultra_original', dispatchMode = 'single', preferredEmail, email } = data;
     let parsedSlot = (typeof data.accountSlot === 'number') ? data.accountSlot : undefined;
     if (data.cutout === false) markJobNoCutout(jobId);
+    if (data.cutout === true) rememberKeyColor(jobId, data.keyColor || {});
 
     applyTierOverrides(data.proEmails, data.tierOverrides);
     applyBlockedEmails(data?.blockedEmails);
@@ -3689,7 +3718,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             jobId,
             image: finalImage,
             target,
-            metadata
+            metadata: jobKeyColors.get(jobId)?.hex ? { ...(metadata || {}), keyColor: jobKeyColors.get(jobId) } : metadata
           }
         }));
       }

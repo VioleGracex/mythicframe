@@ -198,7 +198,7 @@ export interface BackgroundConfig {
   healingPower?: number;
   
   // Neo Specifics
-  keyColor?: string; // The chroma key color (e.g. #FF00FF)
+  keyColor?: string; // The chroma key color (e.g. #FF00FF), or 'auto' to pick the easiest one to remove per subject
   tolBg?: number;
   tolEdge?: number;
   softRadius?: number;

@@ -48,7 +48,7 @@ async function main() {
   const manifestPath = path.join(outDir, 'manifest.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 
-  manifest.background = { scripts: ['background.js'] };
+  manifest.background = { scripts: ['scripts/key_color.js', 'background.js'] };
   manifest.permissions = (manifest.permissions || []).filter(
     (p) => !CHROMIUM_ONLY_PERMISSIONS.has(p)
   );

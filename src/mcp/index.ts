@@ -21,6 +21,7 @@ import {
 import { GameContext, BackgroundConfig, MapGridConfig, PoseData } from "../types.js";
 import { ART_STYLES } from "../constants/artStyles.js";
 import { MCP_MANUAL } from "./manual.js";
+import { keyColors, KeyColorChoice } from "../utils/keyColor.js";
 
 // Where MythicFrame is installed (outputs/, package.json). Not the caller's project.
 const mythicRoot = (): string => process.env.MYTHICFRAME_ROOT ||
@@ -197,6 +198,29 @@ function readProjectFile(file: string): any {
 }
 
 /** Maps user/background-mode strings onto the app's BackgroundConfig modes. */
+const KEY_COLOR_DESC = "Cutout background color: 'auto' (default) picks the easiest one to remove for this subject; or 'green', 'blue', 'magenta', 'white', '#RRGGBB'. Set it only when the user asks for a color.";
+
+/** The key color for a cutout: the caller's choice, a color named in the prompt, or the best one for the subject's color words. */
+function chooseKeyColor(args: any, text: string): KeyColorChoice {
+  const asked = typeof args.keyColor === 'string' ? args.keyColor.trim() : '';
+  if (asked && asked.toLowerCase() !== 'auto' && !keyColors.parseColor(asked)) {
+    throw new Error(`keyColor '${asked}' is not a known color. Use 'auto', 'green', 'blue', 'magenta', 'white', 'black' or '#RRGGBB'. Nothing was sent.`);
+  }
+  return keyColors.pick({ text, keyColor: asked });
+}
+
+/** Background settings of the prepare_* and batch tools. */
+function toolBgConfig(args: any, text: string, color = '#FFFFFF'): BackgroundConfig {
+  const mode = toBgMode(args.backgroundMode);
+  return { mode, color, keyColor: mode === 'transparent' || mode === 'transparent_neo' ? chooseKeyColor(args, text).hex : undefined } as any;
+}
+
+const cutoutNote = (args: any, bg: BackgroundConfig): string => {
+  if (bg.mode !== 'transparent' && bg.mode !== 'transparent_neo') return '';
+  const asked = keyColors.parseColor(args.keyColor);
+  return `It targets a flat ${keyColors.describe(bg.keyColor!)} cutout background: also pass transparentBackground: true${asked ? ` and keyColor: '${asked}'` : ' (the color is then checked against the reference images)'}.`;
+};
+
 function toBgMode(mode?: string, fallback: string = 'transparent'): any {
   const m = (mode || fallback).toLowerCase().replace(/\s+/g, '_').replace(/-/g, '_');
   if (m === 'ai_decides' || m === 'auto') return 'auto';
@@ -237,7 +261,8 @@ function getToolList(): { tools: any[] } {
             characterPose: { type: "string", description: "Pose/action, e.g. 'standing heroic with sword raised'" },
             lookTarget: { type: "string", description: "Where the subject looks: 'at camera', 'away', 'up', 'down', ..." },
             expression: { type: "string", description: "Facial expression, e.g. 'stoic', 'fierce grin'" },
-            backgroundMode: { type: "string", enum: BG_MODES, description: "Background handling (default 'transparent' = flat white for cutout)" },
+            backgroundMode: { type: "string", enum: BG_MODES, description: "Background handling (default 'transparent' = flat key color for cutout)" },
+            keyColor: { type: "string", description: KEY_COLOR_DESC },
             backgroundColor: { type: "string", description: "Hex color when backgroundMode is 'solid', e.g. '#1A1A2E'" },
             chibiMode: { type: "boolean", description: "Enable chibi styling; chibiRatio picks the proportion" },
             chibiRatio: { type: "string", enum: ["1:1", "1:2", "1:4"], description: "'1:1' 2-head, '1:2' 3-head (default), '1:4' 4-head" },
@@ -280,6 +305,7 @@ function getToolList(): { tools: any[] } {
             layout: { type: "string", enum: ["single", "spread"], description: "'single' view or 'spread' multi-view fashion sheet" },
             framing: { type: "string", enum: FRAMINGS, description: "Shot distance (default 'full_shot')" },
             backgroundMode: { type: "string", enum: BG_MODES, description: "Default 'transparent'" },
+            keyColor: { type: "string", description: KEY_COLOR_DESC },
             aspectRatio: { type: "string", description: ASPECT_DESC }
           },
           required: ["prompt"],
@@ -318,6 +344,7 @@ function getToolList(): { tools: any[] } {
               items: { type: "object", properties: { name: { type: "string" }, x: { type: "number" }, y: { type: "number" } }, required: ["name", "x", "y"] }
             },
             backgroundMode: { type: "string", enum: BG_MODES, description: "Default 'transparent'" },
+            keyColor: { type: "string", description: KEY_COLOR_DESC },
             aspectRatio: { type: "string", description: ASPECT_DESC }
           },
           required: ["prompt"],
@@ -374,6 +401,7 @@ function getToolList(): { tools: any[] } {
           additionalProperties: false,
           properties: {
             backgroundMode: { type: "string", enum: BG_MODES, description: "Default 'transparent'" },
+            keyColor: { type: "string", description: KEY_COLOR_DESC },
             backgroundColor: { type: "string", description: "Hex color when backgroundMode is 'solid'" }
           },
           required: [],
@@ -404,6 +432,7 @@ function getToolList(): { tools: any[] } {
             aspectRatio: { type: "string", description: ASPECT_DESC },
             style: { type: "string", description: "Art style snippet or style ID" },
             backgroundMode: { type: "string", enum: BG_MODES },
+            keyColor: { type: "string", description: KEY_COLOR_DESC },
             backgroundColor: { type: "string" },
             chibiRatio: { type: "string", enum: ["1:1", "1:2", "1:4"] }
           },
@@ -508,8 +537,9 @@ function getToolList(): { tools: any[] } {
             noReferences: { type: "boolean", description: "true only if the prompt mentions an image but none is meant to be sent. Default false." },
             style: { type: "string", description: "Art style snippet or style ID (ignored with rawPrompt)" },
             quality: { type: "string", enum: ["standard", "high", "ultra_original"], description: "'ultra_original' full-res master (default), 'high' 2K, 'standard' preview" },
-            transparentBackground: { type: "boolean", description: "Isolate the subject on flat white for background removal" },
+            transparentBackground: { type: "boolean", description: "Isolate the subject on a flat key color for background removal. The color is chosen for the subject unless keyColor or the prompt names one." },
             cleanBackground: { type: "boolean", description: "Alias for transparentBackground" },
+            keyColor: { type: "string", description: KEY_COLOR_DESC },
             chatSessionMode: { type: "string", enum: ["same_chat", "temporary_chat", "new_chat"], description: "You decide per job. 'same_chat': next variation of the same character/scene, reuses the thread (default). 'new_chat': a different subject, after a refusal, a stale result, or when the reported Chat ID is not the one you expect. References are always uploaded and confirmed in the chat the prompt is sent in; if the tab leaves that chat before send, the job fails without sending (no quota used)." },
             resolution: { type: "string", description: "Optional. Images only (not supported for GIF/animate). Value to pick in Gemini's Resolution menu (e.g. '1K' or '2K'). Checked before send." },
             format: { type: "string", description: "Optional. Value to pick in Gemini's Format menu (as shown there). Checked before send." },
@@ -534,8 +564,9 @@ function getToolList(): { tools: any[] } {
             geminiApiKey: { type: "string", description: "Gemini API key for the gemini-api route (else GEMINI_API_KEY)" },
             aspectRatio: { type: "string", description: `${ASPECT_DESC} Default '1:1'.` },
             style: { type: "string", description: "Art style snippet or style ID" },
-            transparentBackground: { type: "boolean", description: "Isolate the subject on flat white for background removal" },
+            transparentBackground: { type: "boolean", description: "Isolate the subject on a flat key color for background removal. The color is chosen for the subject unless keyColor or the prompt names one." },
             cleanBackground: { type: "boolean", description: "Alias for transparentBackground" },
+            keyColor: { type: "string", description: KEY_COLOR_DESC },
             quality: { type: "string", enum: ["standard", "high", "ultra_original"], description: "BEI quality" },
             images: { type: "array", items: { type: "string" }, description: "REFERENCE IMAGES GO HERE AND ONLY HERE. Array of absolute file paths (or data:image URIs), one per image; images[0] is the main subject. Never use another argument name or only mention the image in the prompt. Check 'References sent: N' in the result." },
             noReferences: { type: "boolean", description: "true only if the prompt mentions an image but none is meant to be sent. Default false." },
@@ -785,12 +816,13 @@ const fileSizeLabel = (filePath: string): string => {
 function buildGenerationPrompt(args: any): { prompt: string; wantTransparent: boolean; genMode: string } {
   const wantTransparent = Boolean(args.transparentBackground || args.cleanBackground);
   const genMode: string = args.mode || 'image';
-  if (args.rawPrompt) return { prompt: args.prompt, wantTransparent, genMode };
+  const key = chooseKeyColor(args, args.prompt);
+  if (args.rawPrompt) return { prompt: wantTransparent ? keyColors.applyToPrompt(args.prompt, key.hex) : args.prompt, wantTransparent, genMode };
 
   const activeContext = getActiveGameContext();
   const effectiveStyle = resolveProjectArtStyle(args.style);
   const bgConfig: BackgroundConfig = wantTransparent
-    ? { mode: 'transparent', color: '#FFFFFF', allowTransparency: true } as any
+    ? { mode: 'transparent', color: '#FFFFFF', keyColor: key.hex, allowTransparency: true } as any
     : defaultBgConfig;
 
   const MODE_PREFIX: Record<string, string> = {
@@ -811,7 +843,7 @@ function buildGenerationPrompt(args: any): { prompt: string; wantTransparent: bo
     prompt += `\nSTYLE: ${effectiveStyle.replace(/^,\s*/, '')}\n`;
   }
   if (wantTransparent && args.prompt.includes("SUBJECT:")) {
-    prompt += `\nBACKGROUND: isolate the subject on a perfectly flat white (#FFFFFF) background, no shadows, gradients or scenery.\n`;
+    prompt += `\nBACKGROUND: isolate the subject on a perfectly flat solid ${keyColors.describe(key.hex)} background, no shadows, gradients or scenery.\n`;
   }
   return { prompt, wantTransparent, genMode };
 }
@@ -837,12 +869,16 @@ async function runBEIGeneration(args: any, prompt: string, wantTransparent: bool
     mode: genMode as any,
     timeoutSeconds: args.timeoutSeconds || 480,
     // Only explicit cutout requests get the extension's Character Cutout directive.
-    cutout: wantTransparent
+    cutout: wantTransparent,
+    keyColor: wantTransparent ? { keyColor: args.keyColor, text: args.prompt } : undefined
   });
   const formattedPath = beiRes.filePath.replace(/\\/g, '/');
   const fileName = path.basename(beiRes.filePath);
   const meta = beiRes.metadata || {};
+  // The extension's choice counts: it has seen the reference images.
+  const key: KeyColorChoice | null = wantTransparent && genMode !== 'gif' && genMode !== 'animate' ? (meta.keyColor?.hex ? meta.keyColor : chooseKeyColor(args, args.prompt)) : null;
   const lines = [
+    key?.warning ? `WARNING: ${key.warning}` : '',
     `IMAGE GENERATED SUCCESSFULLY VIA BEI!`,
     `Image saved to: ${beiRes.filePath} (${fileSizeLabel(beiRes.filePath)})`,
     `Job ID: ${beiRes.jobId}`,
@@ -853,7 +889,7 @@ async function runBEIGeneration(args: any, prompt: string, wantTransparent: bool
     meta.email ? `Account: ${meta.email}${meta.tier ? ` (${meta.tier})` : ''}` : '',
     `Quality: ${args.quality || 'ultra_original'}`,
     `Aspect Ratio: ${validateAspectRatio(args.aspectRatio)}`,
-    wantTransparent ? 'Background: isolated on flat white for cutout' : '',
+    key ? `Key color: ${keyColors.describe(key.hex)}, because: ${key.reason}. The background is still in the file; remove this color to get transparency.` : '',
     '',
     `Please embed this image for the user, AND provide a clickable markdown link [${fileName}](file:///${formattedPath}) so they can easily open it!`
   ];
@@ -882,7 +918,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       let note = "";
 
       if (name === "prepare_illustration_prompt") {
-        const bgConfig: BackgroundConfig = { mode: toBgMode(args.backgroundMode), color: args.backgroundColor || '#FFFFFF' } as any;
+        const bgConfig = toolBgConfig(args, args.prompt, args.backgroundColor);
         const mappedChibiProportion: any = args.chibiMode ? (CHIBI_BY_RATIO[args.chibiRatio] || "chibi_3h") : undefined;
         const characterTool: any = args.characterPose ? { enabled: true, poseDescription: args.characterPose, lookTarget: null } : undefined;
         let promptToBuild: string = args.prompt;
@@ -893,7 +929,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         ).textPrompt;
         if (args.biologicalEraser) result += BIOLOGICAL_ERASER_LINE;
         aspectRatio = validateAspectRatio(args.aspectRatio);
-        if (bgConfig.mode === 'transparent') note = "It targets a flat white cutout background: also pass transparentBackground: true.";
+        note = cutoutNote(args, bgConfig);
       }
       else if (name === "prepare_ui_reimagine_prompt") {
         result = buildUIReimaginePrompt(args.prompt, activeContext, style(), Boolean(args.changeBackground), args.uiMood, undefined, undefined, args.uiArchetype, args.uiMaterial, Boolean(args.lockPositions));
@@ -907,7 +943,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           lockPose: args.lockPose ?? true,
           framing: args.framing || "full_shot"
         } as any;
-        const bgConfig: BackgroundConfig = { mode: toBgMode(args.backgroundMode), color: '#FFFFFF' } as any;
+        const bgConfig = toolBgConfig(args, args.prompt);
+        note = cutoutNote(args, bgConfig);
         result = buildClothesPrompt(args.prompt, activeContext, style(), bgConfig, [], undefined, clothesParams).textPrompt;
         aspectRatio = validateAspectRatio(args.aspectRatio);
       }
@@ -926,7 +963,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           ? args.joints.filter((j: any) => j && typeof j.name === 'string' && isFinite(j.x) && isFinite(j.y))
               .map((j: any) => ({ name: j.name, x: Math.min(100, Math.max(0, Number(j.x))), y: Math.min(100, Math.max(0, Number(j.y))) }))
           : [];
-        const bgConfig: BackgroundConfig = { mode: toBgMode(args.backgroundMode), color: '#FFFFFF' } as any;
+        const bgConfig = toolBgConfig(args, args.prompt);
+        note = cutoutNote(args, bgConfig);
         result = buildPoseStudioPrompt(args.prompt, activeContext, style(), bgConfig, [], { joints } as PoseData).textPrompt;
         aspectRatio = validateAspectRatio(args.aspectRatio);
       }
@@ -940,9 +978,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         aspectRatio = validateAspectRatio(args.aspectRatio || "16:9");
       }
       else if (name === "prepare_extract_clothes_prompt") {
-        const bg: BackgroundConfig = { mode: toBgMode(args.backgroundMode), color: args.backgroundColor || '#FFFFFF' } as any;
+        const bg = toolBgConfig(args, '', args.backgroundColor);
         result = buildExtractClothesPrompt(activeContext, bg);
-        note = "Pass the character image in images.";
+        note = `Pass the character image in images. ${cutoutNote(args, bg)}`.trim();
       }
       else if (name === "prepare_sprite_sheet_prompts") {
         const frameCount = Math.round(Number(args.frameCount));
@@ -966,7 +1004,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       if (subjects.length * variations.length > 20) throw new Error(`That is ${subjects.length * variations.length} images; the limit is 20 per call.`);
       const ratio = validateAspectRatio(args.aspectRatio);
 
-      const bgConfig: BackgroundConfig = { mode: toBgMode(args.backgroundMode), color: args.backgroundColor || '#FFFFFF' } as any;
       const outDir = path.join(mythicRoot(), "outputs", "batch");
       if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
 
@@ -978,6 +1015,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       let resultsLog = `BATCH GENERATION (pollinations.ai) COMPLETE\n\n`;
       for (const subject of subjects) {
+        const bgConfig = toolBgConfig(args, subject, args.backgroundColor);
         for (const variation of variations) {
           const v = variation.toLowerCase().trim().replace(/[\s-]+/g, '_');
           const isChibi = v === "chibi";

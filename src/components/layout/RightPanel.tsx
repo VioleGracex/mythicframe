@@ -210,7 +210,7 @@ const RightPanel: React.FC<RightPanelProps> = (props) => {
   const [isDraggingMixer, setIsDraggingMixer] = useState(false);
   const [isDraggingHue, setIsDraggingHue] = useState(false);
 
-  const currentWorkingColor = activePickingTarget === 'primary' ? bgConfig.color : (activePickingTarget === 'secondary' ? (bgConfig.secondaryColor || '#000000') : (bgConfig.keyColor || '#FFFFFF'));
+  const currentWorkingColor = activePickingTarget === 'primary' ? bgConfig.color : (activePickingTarget === 'secondary' ? (bgConfig.secondaryColor || '#000000') : (/^#/.test(bgConfig.keyColor || '') ? bgConfig.keyColor! : '#00FF00'));
 
   useEffect(() => {
     if (showAdvancedPicker) {
@@ -465,6 +465,16 @@ const RightPanel: React.FC<RightPanelProps> = (props) => {
 
                 {(bgConfig.mode === 'transparent' || bgConfig.mode === 'transparent_neo') && (
                    <div className="bg-[#0b1120] p-3 rounded border border-slate-800 space-y-4 animate-in slide-in-from-top-1 duration-200">
+                     <div className="space-y-2">
+                        <label className="text-[9px] font-bold text-slate-400 uppercase">Chroma Key Color</label>
+                        <div className="flex flex-wrap gap-2 pt-1">
+                           <button onClick={() => updateBgProp('keyColor', 'auto')} title="Picks the color that is easiest to remove for each subject" className={`h-6 px-2 rounded border text-[9px] font-bold uppercase transition-all ${!bgConfig.keyColor || bgConfig.keyColor === 'auto' || bgConfig.keyColor === '#ffffff' ? 'ring-2 ring-blue-500 ring-offset-1 ring-offset-slate-900 border-white text-white' : 'border-slate-700 text-slate-400 hover:border-slate-500'}`}>Auto</button>
+                           {['#FFFFFF', '#000000', '#00FF00', '#0000FF', '#FF00FF'].map(c => (
+                              <button key={c} onClick={() => updateBgProp('keyColor', c)} className={`w-6 h-6 rounded border transition-all ${bgConfig.keyColor === c ? 'ring-2 ring-blue-500 ring-offset-1 ring-offset-slate-900 border-white' : 'border-slate-700 hover:border-slate-500'}`} style={{ backgroundColor: c }} />
+                           ))}
+                           <button ref={chromaBtnRef} onClick={() => handleTogglePicker('chroma')} className={`w-6 h-6 rounded border border-slate-700 bg-gradient-to-br from-red-500 via-green-500 to-blue-500 hover:border-slate-500 ${!['auto', '#ffffff', '#FFFFFF', '#000000', '#00FF00', '#0000FF', '#FF00FF'].includes(bgConfig.keyColor || 'auto') ? 'ring-2 ring-blue-500 ring-offset-1' : ''}`} />
+                        </div>
+                     </div>
                       <label className="flex items-center gap-3 cursor-pointer group">
                          <div className={`w-4 h-4 rounded border flex items-center justify-center transition-all ${bgConfig.removeHoles ? 'bg-blue-600 border-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.5)]' : 'bg-slate-950 border-slate-700'}`}>
                             {bgConfig.removeHoles && <Icon name="fa-check" className="text-[9px] text-white" />}
@@ -484,15 +494,6 @@ const RightPanel: React.FC<RightPanelProps> = (props) => {
 
                 {bgConfig.mode === 'transparent_neo' && (
                   <div className="bg-[#0b1120] p-3 rounded border border-slate-800 space-y-5 animate-in slide-in-from-top-1 duration-200">
-                     <div className="space-y-2">
-                        <label className="text-[9px] font-bold text-slate-400 uppercase">Chroma Key Color</label>
-                        <div className="flex flex-wrap gap-2 pt-1">
-                           {['#FFFFFF', '#000000', '#00FF00', '#FF00FF'].map(c => (
-                              <button key={c} onClick={() => updateBgProp('keyColor', c)} className={`w-6 h-6 rounded border transition-all ${bgConfig.keyColor === c ? 'ring-2 ring-blue-500 ring-offset-1 ring-offset-slate-900 border-white' : 'border-slate-700 hover:border-slate-500'}`} style={{ backgroundColor: c }} />
-                           ))}
-                           <button ref={chromaBtnRef} onClick={() => handleTogglePicker('chroma')} className={`w-6 h-6 rounded border border-slate-700 bg-gradient-to-br from-red-500 via-green-500 to-blue-500 hover:border-slate-500 ${!['#FFFFFF', '#000000', '#00FF00', '#FF00FF'].includes(bgConfig.keyColor || '#FFFFFF') ? 'ring-2 ring-blue-500 ring-offset-1' : ''}`} />
-                        </div>
-                     </div>
                      <div className="space-y-2">
                         <div className="flex justify-between items-center"><span className="text-[9px] font-bold text-slate-400 uppercase">Edge Softness</span><span className="text-blue-300 font-mono text-[10px]">{bgConfig.softRadius}px</span></div>
                         <input type="range" min="1" max="10" step="0.5" value={bgConfig.softRadius} onChange={e => updateBgProp('softRadius', parseFloat(e.target.value))} className="w-full accent-blue-600 h-1 bg-slate-950 rounded appearance-none" />
