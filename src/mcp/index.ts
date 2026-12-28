@@ -268,7 +268,9 @@ function getToolList(): { tools: any[] } {
             chibiMode: { type: "boolean", description: "Enable chibi styling; chibiRatio picks the proportion" },
             chibiRatio: { type: "string", enum: ["1:1", "1:2", "1:4"], description: "'1:1' 2-head, '1:2' 3-head (default), '1:4' 4-head" },
             noCharacters: { type: "boolean", description: "Remove all people, creatures and animals (environments, props, icons)" },
-            biologicalEraser: { type: "boolean", description: "Erase skin, face, hair and body: hollow 'ghost' equipment/clothing asset" }
+            biologicalEraser: { type: "boolean", description: "Erase skin, face, hair and body: hollow 'ghost' equipment/clothing asset" },
+            depthAware: { type: "boolean", description: "3D spatial depth, scale, occlusion and ground-plane rules. Omit for auto-detect; true to force on; false to disable." },
+            depthPlan: { type: "string", description: "Optional explicit foreground/midground/background layout hint, e.g. 'FG: warrior right; MG: bear center; BG: courtyard wall'" }
           },
           required: ["prompt"],
         },
@@ -547,6 +549,8 @@ function getToolList(): { tools: any[] } {
             projectId: { type: "string", description: "Short label for the project or subject, e.g. 'harpy-sniper'. Keep it the same while iterating on one subject; use a new one for unrelated work, which always starts a new chat. Default: the caller's project folder name." },
             dispatchMode: { type: "string", enum: ["single", "multi"], description: "'multi' spreads batch work across idle accounts; default 'single'" },
             mode: { type: "string", enum: ["image", "gif", "animate", "restyle", "design", "visualize"], description: "'image' (default); 'gif' animated GIF; 'animate' animates the reference; 'restyle' re-renders the reference; 'design' graphic/layout; 'visualize' explanatory visual" },
+            depthAware: { type: "boolean", description: "3D spatial depth, scale, occlusion and ground-plane rules. Omit for auto-detect; true to force on; false to disable." },
+            depthPlan: { type: "string", description: "Optional explicit foreground/midground/background layout hint (ignored with rawPrompt)." },
             timeoutSeconds: { type: "number", description: "Default 480. Use 600+ for gif/animate." }
           },
           required: ["prompt"]
@@ -578,6 +582,8 @@ function getToolList(): { tools: any[] } {
             projectId: { type: "string", description: "Short label for the project or subject, e.g. 'harpy-sniper'. Keep it the same while iterating on one subject; use a new one for unrelated work, which always starts a new chat. Default: the caller's project folder name." },
             dispatchMode: { type: "string", enum: ["single", "multi"] },
             mode: { type: "string", enum: ["image", "gif", "animate", "restyle", "design", "visualize"], description: "BEI generation mode (default 'image')" },
+            depthAware: { type: "boolean", description: "3D spatial depth, scale, occlusion and ground-plane rules. Omit for auto-detect; true to force on; false to disable." },
+            depthPlan: { type: "string", description: "Optional explicit foreground/midground/background layout hint (ignored with rawPrompt)." },
             timeoutSeconds: { type: "number", description: "BEI timeout (default 480)" }
           },
           required: ["prompt"]
@@ -858,7 +864,11 @@ function buildGenerationPrompt(args: any): { prompt: string; wantTransparent: bo
     prompt = (MODE_PREFIX[genMode] || '') + args.prompt;
     if (effectiveStyle) prompt += `\nStyle: ${effectiveStyle.replace(/^,\s*/, '')}`;
   } else if (!args.prompt.includes("SUBJECT:")) {
-    prompt = buildIllustrationPrompt(args.prompt, activeContext, effectiveStyle, bgConfig, []).textPrompt;
+    prompt = buildIllustrationPrompt(
+      args.prompt, activeContext, effectiveStyle, bgConfig, [],
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      args.depthAware, args.depthPlan
+    ).textPrompt;
   } else if (effectiveStyle && !args.prompt.includes("STYLE:")) {
     prompt += `\nSTYLE: ${effectiveStyle.replace(/^,\s*/, '')}\n`;
   }
@@ -945,7 +955,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (args.expression) promptToBuild += ` with a ${args.expression} facial expression`;
         if (typeof args.lookTarget === "string" && args.lookTarget.trim()) promptToBuild += `, looking ${args.lookTarget.trim()}`;
         result = buildIllustrationPrompt(
-          promptToBuild, activeContext, style(), bgConfig, [], undefined, undefined, mappedChibiProportion, undefined, args.viewpoint, args.noCharacters, args.framing as any, characterTool
+          promptToBuild, activeContext, style(), bgConfig, [], undefined, undefined, mappedChibiProportion, undefined, args.viewpoint, args.noCharacters, args.framing as any, characterTool, args.depthAware, args.depthPlan
         ).textPrompt;
         if (args.biologicalEraser) result += BIOLOGICAL_ERASER_LINE;
         aspectRatio = validateAspectRatio(args.aspectRatio);

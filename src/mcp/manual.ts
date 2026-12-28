@@ -53,6 +53,7 @@ mythic_bei_generate ARGUMENTS (exact names and types; only prompt is required)
 - rawPrompt: boolean. Default false (true for prepare_* output).
 - target: "gemini" | "chatgpt". Default "gemini". accountSlot: number. preferredEmail: string.
 - style: string. transparentBackground / cleanBackground: boolean. keyColor: string, default "auto" (cutouts only). dispatchMode: "single" | "multi".
+- depthAware: boolean (omit = auto-detect 3D depth/occlusion rules for scenes/actions/weapons; true = force on; false = skip). depthPlan: string (optional FG/MG/BG layout hint).
 - timeoutSeconds: number. Default 480; use 600 for gif/animate.
 - Every MythicFrame tool is strict: an unknown argument name, a wrong type ("0" instead of 0, "true" instead of true), a value outside an enum, or a missing required argument is an error and nothing is sent. Read the tool's inputSchema and use it exactly; never guess a name. mythic_smart_generate takes the same arguments plus engine: "auto" | "bei" | "gemini-api" | "prompt-only" and geminiApiKey: string.
 - Arguments are a JSON object. Paths are plain strings; in JSON escape backslashes (D:\\\\art\\\\a.png) or use forward slashes (D:/art/a.png).

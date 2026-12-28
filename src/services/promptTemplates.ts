@@ -55,6 +55,48 @@ const undeadAnatomyLine = (prompt: string): string =>
     ? `UNDEAD ANATOMY: keep the skull intact with the lower jaw attached, and the head in proportion to the body.\n`
     : '';
 
+const FLAT_CUTOUT_BG_MODES = new Set(['transparent', 'transparent_neo', 'solid', 'none']);
+
+const SPATIAL_DEPTH_TRIGGERS = /\b(3d|depth|distance|perspective|foreshorten\w*|foreground|midground|background|occlusion|layer(?:ed|ing)|horizon|scale|giant|massive|colossal|tiny|far|near|behind|in front of|inside|under(?:neath)?|above|below|between|across|toward(?:s)?|facing|confront\w*|battle|fight\w*|combat|scene|arena|courtyard|corridor|hall|room|interior|exterior|forest|landscape|city|street|cave|dungeon|spear|lance|sword|blade|staff|polearm|bow|arrow|gun|rifle|beam|laser|rope|chain|thread|tether|string|wire|reflection|reflect\w*|puddle|mirror|water|shadow|reaching|pointing|holding|aiming|throwing|leaping|jumping)\b/i;
+
+export const shouldIncludeSpatialDepth = (
+  prompt: string,
+  bgConfig?: BackgroundConfig | null,
+  depthAware?: boolean
+): boolean => {
+  if (depthAware === true) return true;
+  if (depthAware === false) return false;
+  if (bgConfig && FLAT_CUTOUT_BG_MODES.has(bgConfig.mode)) return false;
+  if (!prompt || !prompt.trim()) return false;
+  if (isMagicCirclePrompt(prompt)) return false;
+  if (/\b(flat 2d|orthographic|ui icon|app icon|logo|badge|emblem|crest|sprite sheet)\b/i.test(prompt)) return false;
+  return SPATIAL_DEPTH_TRIGGERS.test(prompt);
+};
+
+export const buildSpatialDepthDirective = (
+  prompt: string,
+  bgConfig?: BackgroundConfig | null,
+  depthAware?: boolean,
+  depthPlan?: string
+): string => {
+  const plan = typeof depthPlan === 'string' ? depthPlan.trim() : '';
+  const includeRules = shouldIncludeSpatialDepth(prompt, bgConfig, depthAware);
+  if (!includeRules && !plan) return '';
+
+  let block = '';
+  if (plan) {
+    block += `DEPTH LAYOUT: ${plan}\n`;
+  }
+  if (includeRules) {
+    block += `3D SPATIAL DEPTH & DISTANCE:\n`;
+    block += `- Separate foreground, midground, and background clearly with proportional scale, atmospheric falloff, and consistent focus depth.\n`;
+    block += `- Keep physically plausible proportions, weapon/limb reach, and camera foreshortening across distance; never stretch or flatten objects to bridge depth planes.\n`;
+    block += `- Enforce clean Z-order and occlusion: do not create accidental 2D tangents where a distant object appears to touch, pierce, or support a closer one.\n`;
+    block += `- Anchor all grounded subjects/props to the shared ground plane with consistent contact shadows; keep reflections, tethers, beams, and ropes perspective-accurate in 3D space.\n`;
+  }
+  return block;
+};
+
 /**
  * "GAME CONTEXT: Setting. Tone.\n", skipping empty parts; "" when there is no context at all
  * (avoids prompts containing "GAME CONTEXT: . .").
@@ -520,7 +562,9 @@ export const buildIllustrationPrompt = (
   viewpoint?: string,
   noCharacters?: boolean,
   framing?: CameraFraming,
-  characterTool?: CharacterToolState
+  characterTool?: CharacterToolState,
+  depthAware?: boolean,
+  depthPlan?: string
 ): { textPrompt: string; referenceParts: { text?: string }[] } => {
   let fullPrompt = "";
 
@@ -579,6 +623,8 @@ export const buildIllustrationPrompt = (
   if (effectiveFraming && characterLikely) {
     fullPrompt += getShotDistanceFramingDirective(effectiveFraming);
   }
+
+  fullPrompt += buildSpatialDepthDirective(basePrompt, bgConfig, depthAware, depthPlan);
 
   // In-game screenshots asked for with a HUD/UI keep their UI (user rule, 9 Dec)
   if (/\b(hud|ui|user interface|in-game screenshot|game screenshot|gameplay screenshot)\b/i.test(basePrompt || '')) {
@@ -860,10 +906,14 @@ export const buildPoseStudioPrompt = (
   bgConfig: BackgroundConfig,
   referenceAssets: ReferenceAsset[],
   poseData: PoseData,
-  safeZone?: SafeZoneConfig
+  safeZone?: SafeZoneConfig,
+  depthAware?: boolean,
+  depthPlan?: string
 ): { textPrompt: string; referenceParts: { text?: string }[] } => {
   const { textPrompt, referenceParts } = buildIllustrationPrompt(
-    basePrompt, gameContext, styleSnippet, bgConfig, referenceAssets, safeZone
+    basePrompt, gameContext, styleSnippet, bgConfig, referenceAssets, safeZone,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    depthAware, depthPlan
   );
   
   let fullPrompt = `POSE-DRIVEN CHARACTER GENERATION.\n`;
@@ -1062,6 +1112,8 @@ export interface AssemblePromptParams {
   spriteStripConfig?: SpriteStripConfig;
   aspectRatio?: string;
   characterTool?: CharacterToolState;
+  depthAware?: boolean;
+  depthPlan?: string;
 }
 
 export interface AssembledMythicPromptResult {
@@ -1091,7 +1143,7 @@ export const assembleFullMythicPrompt = (params: AssemblePromptParams): Assemble
     textPrompt = built.textPrompt;
     referenceParts = built.referenceParts;
   } else if (mode === 'pose-studio' && params.poseData) {
-    const built = buildPoseStudioPrompt(params.prompt, gameContext, styleSnippet, bgConfig, referenceAssets, params.poseData, params.safeZone);
+    const built = buildPoseStudioPrompt(params.prompt, gameContext, styleSnippet, bgConfig, referenceAssets, params.poseData, params.safeZone, params.depthAware, params.depthPlan);
     textPrompt = built.textPrompt;
     referenceParts = built.referenceParts;
   } else if (mode === 'ui-scene') {
@@ -1127,7 +1179,9 @@ export const assembleFullMythicPrompt = (params: AssemblePromptParams): Assemble
       params.viewpoint,
       params.noCharacters,
       params.framing,
-      params.characterTool
+      params.characterTool,
+      params.depthAware,
+      params.depthPlan
     );
     textPrompt = built.textPrompt;
     referenceParts = built.referenceParts;
