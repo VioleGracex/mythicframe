@@ -22,6 +22,7 @@ import Tutorials from './components/views/Tutorials';
 import StyleLibrary from './components/views/StyleLibrary';
 import Downloads from './components/views/Downloads';
 import QuotaInspector from './components/views/QuotaInspector';
+import QueueView from './components/views/QueueView';
 import MusicStudio from './components/views/MusicStudio';
 import VideoStudio from './components/views/VideoStudio';
 import TurnaroundStudio from './components/views/TurnaroundStudio';
@@ -164,6 +165,9 @@ export default function App() {
                   allArtStyles={engine.allArtStyles}
                   onNavigate={engine.setMode}
                />
+             )}
+             {engine.mode === 'queue' && (
+               <QueueView onNavigate={engine.setMode} />
              )}
              {engine.mode === 'quota' && (
                <QuotaInspector 
