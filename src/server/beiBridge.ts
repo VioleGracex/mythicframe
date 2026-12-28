@@ -589,8 +589,10 @@ export class BEIBridgeServer {
     return latestClient?.ws || (this.extensionSocket?.readyState === WebSocket.OPEN ? this.extensionSocket : null);
   }
 
-  public getPayloadHistory(): BEIPayloadStatus[] {
-    return Array.from(this.payloadHistory.values()).sort((a, b) => b.createdAt - a.createdAt);
+  public getPayloadHistory(includeImages = false): BEIPayloadStatus[] {
+    return Array.from(this.payloadHistory.values())
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(p => includeImages ? p : { ...p, imageBase64: undefined });
   }
 
   public getPayloadStatus(jobId: string): BEIPayloadStatus | undefined {
@@ -675,7 +677,10 @@ export class BEIBridgeServer {
       activeJobsCount: this.pendingJobs.size,
       lastHeartbeat: this.lastHeartbeat,
       projectDir: this.projectDir,
-      recentPayloads: Array.from(this.payloadHistory.values()).sort((a, b) => b.createdAt - a.createdAt).slice(0, 10),
+      recentPayloads: Array.from(this.payloadHistory.values())
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 10)
+        .map(p => ({ ...p, imageBase64: undefined })),
       connectedBrowsers,
       activeBrowser: latestBrowser,
     };
@@ -723,7 +728,8 @@ export class BEIBridgeServer {
             res.writeHead(payload ? 200 : 404, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: Boolean(payload), payload }));
           } else {
-            const list = Array.from(this.payloadHistory.values()).sort((a, b) => b.createdAt - a.createdAt);
+            const includeImages = url.searchParams.get('includeImages') === '1';
+            const list = this.getPayloadHistory(includeImages);
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: true, count: list.length, payloads: list }));
           }

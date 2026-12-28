@@ -125,7 +125,7 @@ export const getHashMode = (): UIMode => {
     if (typeof window === 'undefined') return 'dashboard';
     try {
       const hash = window.location.hash.replace(/^#\/?/, '');
-      const validModes: UIMode[] = ['dashboard', 'library', 'settings', 'frame', 'illustration', 'background', 'fullcard', 'animation', 'resize', 'tutorials', 'clothes', 'bg-replace', 'pixelize', 'gacha', 'ui-reimagine', 'style-library', 'pose-studio', 'map-grid', 'sprite-sheet', 'sprite-strip', 'ui-scene', 'batch', 'downloads', 'quota'];
+      const validModes: UIMode[] = ['dashboard', 'library', 'settings', 'frame', 'illustration', 'background', 'fullcard', 'animation', 'resize', 'tutorials', 'clothes', 'bg-replace', 'pixelize', 'gacha', 'ui-reimagine', 'style-library', 'pose-studio', 'map-grid', 'sprite-sheet', 'sprite-strip', 'ui-scene', 'batch', 'downloads', 'queue', 'quota'];
       return validModes.includes(hash as UIMode) ? (hash as UIMode) : 'dashboard';
     } catch (e) {
       return 'dashboard';

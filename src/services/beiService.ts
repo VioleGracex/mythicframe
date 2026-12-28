@@ -406,7 +406,7 @@ export const checkBEIConnection = async (): Promise<BEIStatusResponse> => {
   for (const url of urls) {
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2000);
+      const timeoutId = setTimeout(() => controller.abort(), 4000);
 
       const resp = await fetch(url, {
         method: 'GET',

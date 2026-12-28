@@ -288,7 +288,7 @@ export const QueueView: React.FC<QueueViewProps> = ({ onNavigate }) => {
         routeLabel: `${p.target}${p.accountSlot !== undefined ? ` /u/${p.accountSlot}` : ''}${p.email ? ` • ${formatDisplayEmail(p.email)}` : ''}`,
         detail: p.chatName ? `Chat: ${p.chatName}` : p.retrievalMethod ? `Via ${p.retrievalMethod}` : '',
         error: p.error,
-        preview: p.imageBase64 || p.srcUrl || '',
+        preview: p.imageBase64 || (p.srcUrl && !p.srcUrl.startsWith('blob:') ? p.srcUrl : ''),
         metaRight: p.imageSize ? `${Math.round(p.imageSize / 1024)} KB` : '',
       }));
 
@@ -749,7 +749,7 @@ export const QueueView: React.FC<QueueViewProps> = ({ onNavigate }) => {
                         <span className="text-[11px] font-semibold text-slate-300">{row.routeLabel}</span>
                         {row.detail && <span className="text-[11px] text-slate-500">{row.detail}</span>}
                       </div>
-                      <div className="text-xs text-slate-200 truncate max-w-2xl">{row.title}</div>
+                      <div className="text-xs text-slate-200 break-words leading-relaxed max-w-3xl">{row.title}</div>
                       {row.error && (
                         <div className="text-[11px] text-rose-300/90 break-words">{row.error}</div>
                       )}

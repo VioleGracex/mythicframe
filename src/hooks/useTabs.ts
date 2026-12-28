@@ -133,7 +133,7 @@ export const useTabs = (defaultStyleId: string = 'none') => {
   const setMode = (newMode: UIMode) => {
       window.location.hash = `/${newMode}`;
       setRouteMode(newMode);
-      if (!['dashboard', 'library', 'downloads', 'style-library', 'settings', 'tutorials', 'quota'].includes(newMode)) {
+      if (!['dashboard', 'library', 'downloads', 'style-library', 'settings', 'tutorials', 'queue', 'quota'].includes(newMode)) {
           updateActiveTab({ mode: newMode });
       }
   };
@@ -162,7 +162,7 @@ export const useTabs = (defaultStyleId: string = 'none') => {
   const handleSwitchTab = (id: string) => setActiveTabId(id);
   const handleRenameTab = (id: string, name: string) => setTabs(prev => prev.map(t => t.id === id ? { ...t, name } : t));
 
-  const effectiveMode = ['dashboard', 'library', 'downloads', 'style-library', 'settings', 'tutorials', 'quota'].includes(routeMode) 
+  const effectiveMode = ['dashboard', 'library', 'downloads', 'style-library', 'settings', 'tutorials', 'queue', 'quota'].includes(routeMode) 
       ? routeMode 
       : activeTab.mode;
 

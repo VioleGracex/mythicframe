@@ -190,7 +190,8 @@ async function startServer() {
       if (payload) return res.json({ success: true, payload });
       return res.status(404).json({ success: false, error: "Payload not found" });
     }
-    const payloads = (beiBridge as any).getPayloadHistory();
+    const includeImages = req.query.includeImages === '1';
+    const payloads = (beiBridge as any).getPayloadHistory(includeImages);
     res.json({ success: true, count: payloads.length, payloads });
   });
 
@@ -201,7 +202,8 @@ async function startServer() {
       if (payload) return res.json({ success: true, payload });
       return res.status(404).json({ success: false, error: "Payload not found" });
     }
-    const payloads = (beiBridge as any).getPayloadHistory();
+    const includeImages = req.query.includeImages === '1';
+    const payloads = (beiBridge as any).getPayloadHistory(includeImages);
     res.json({ success: true, count: payloads.length, payloads });
   });
 
