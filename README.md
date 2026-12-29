@@ -136,6 +136,11 @@ The BEI Chrome Extension is a client-side assistive helper connecting your open 
 
 MythicFrame is released as open-source software under the **[PolyForm Noncommercial License 1.0.0](LICENSE)**.
 
+### Your Images
+**Images you make with MythicFrame are yours to use, also in games and videos you sell. You may not sell MythicFrame itself, or offer it as a paid service.**
+
+This permission goes before anything in the license and terms that says "non-commercial" or "commercial purpose". The rules of the image service you use (for example Google Gemini or OpenAI) still apply to the images.
+
 ### Allowed (Non-Commercial):
 * Personal hobbyist projects, non-commercial indie game development, and game jams.
 * Educational, classroom, and academic learning/research.

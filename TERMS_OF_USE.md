@@ -10,6 +10,11 @@ Please read these Terms of Use ("Terms") carefully before using **MythicFrame** 
 
 MythicFrame is released as an open-source, source-available, non-commercial software project under the **PolyForm Noncommercial License 1.0.0**.
 
+### Your Images
+**Images you make with MythicFrame are yours to use, also in games and videos you sell. You may not sell MythicFrame itself, or offer it as a paid service.**
+
+This permission goes before anything in the license and these terms that says "non-commercial" or "commercial purpose". The rules of the image service you use (for example Google Gemini or OpenAI) still apply to the images.
+
 ### Permitted Uses (Non-Commercial):
 * **Personal & Hobbyist Game Creation**: Creating 2D art, character sheets, sprite sheets, and mockups for non-monetized personal indie games and game jams.
 * **Academic & Educational Use**: Learning digital art techniques, teaching game development workflows, and academic research.
